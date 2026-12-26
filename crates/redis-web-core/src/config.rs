@@ -621,6 +621,7 @@ fn expand_env_vars_in_json(value: &mut Value, path: JsonPath) -> Result<(), Conf
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::BTreeSet;
 
     fn sample_config() -> Config {
         let mut config = Config::from_value(json!({
@@ -728,5 +729,32 @@ mod tests {
             .expect("enabled TLS without unsupported fields should parse");
         assert!(config.ssl.as_ref().expect("ssl present").enabled);
         assert!(config.get_redis_url().starts_with("rediss://"));
+    }
+
+    #[test]
+    fn default_config_key_order_matches_struct_fields() {
+        let serialized = serde_json::to_value(Config::default()).expect("serializable");
+        let mut expected: BTreeSet<String> = serialized
+            .as_object()
+            .expect("config should serialize to an object")
+            .keys()
+            .cloned()
+            .collect();
+        expected.insert("$schema".to_string());
+
+        let ordered: BTreeSet<String> = DEFAULT_CONFIG_KEY_ORDER
+            .iter()
+            .map(|key| (*key).to_string())
+            .collect();
+
+        assert_eq!(
+            ordered, expected,
+            "DEFAULT_CONFIG_KEY_ORDER must cover every serialized Config field plus $schema"
+        );
+        assert_eq!(
+            DEFAULT_CONFIG_KEY_ORDER.len(),
+            ordered.len(),
+            "DEFAULT_CONFIG_KEY_ORDER must not contain duplicates"
+        );
     }
 }

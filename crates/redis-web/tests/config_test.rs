@@ -8,16 +8,19 @@
 //!
 //! These tests use temporary files to avoid polluting the filesystem.
 
+use std::collections::BTreeSet;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use redis_web_core::config::{
-    Config, TransportMode, DEFAULT_HTTP_HEADER_READ_TIMEOUT_SECS, DEFAULT_HTTP_MAX_REQUEST_SIZE,
+    AclConfig, CompatHiRedisConfig, Config, CorsConfig, GrpcConfig, HiRedisConfig, SslConfig,
+    TransportMode, DEFAULT_HTTP_HEADER_READ_TIMEOUT_SECS, DEFAULT_HTTP_MAX_REQUEST_SIZE,
     DEFAULT_HTTP_REQUEST_TIMEOUT_SECS, DEFAULT_HTTP_THREADS, DEFAULT_POOL_SIZE_PER_THREAD,
     DEFAULT_VERBOSITY,
 };
 use redis_web_runtime::redis;
-use serde_json::json;
+use serde_json::{json, Value};
 
 /// Tests in this module may temporarily set process-wide environment variables.
 ///
@@ -631,4 +634,264 @@ fn test_legacy_webdis_fixture_still_loads() {
         config.is_ok(),
         "webdis.legacy.json should remain loadable for compatibility: {config:?}"
     );
+}
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("workspace root should exist")
+        .to_path_buf()
+}
+
+fn load_json(path: &Path) -> Value {
+    let raw = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    serde_json::from_str(&raw).unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", path.display()))
+}
+
+fn object_keys(value: &Value) -> BTreeSet<String> {
+    value
+        .as_object()
+        .expect("expected JSON object")
+        .keys()
+        .cloned()
+        .collect()
+}
+
+fn schema_property_keys(schema: &Value, pointer: &str) -> BTreeSet<String> {
+    let node = if pointer.is_empty() {
+        schema
+    } else {
+        schema
+            .pointer(pointer)
+            .unwrap_or_else(|| panic!("schema pointer {pointer} should exist"))
+    };
+    let properties = node
+        .get("properties")
+        .and_then(Value::as_object)
+        .unwrap_or_else(|| panic!("schema node {pointer} should define properties"));
+    properties.keys().cloned().collect()
+}
+
+/// Every Config field must be accepted by both schemas, and every schema property
+/// must correspond to a real Config field (plus `$schema` and the two legacy aliases).
+/// This catches a new field landing in `Config` without schema updates, or schema-only drift.
+#[test]
+fn test_schemas_match_config_fields() {
+    let root = workspace_root();
+    let expected_top_level: BTreeSet<String> =
+        object_keys(&serde_json::to_value(Config::default()).unwrap())
+            .into_iter()
+            .chain(["$schema", "threads", "pool_size"].map(String::from))
+            .collect();
+
+    let ssl = SslConfig {
+        enabled: false,
+        ca_cert_bundle: String::new(),
+        path_to_certs: None,
+        client_cert: String::new(),
+        client_key: String::new(),
+        redis_sni: None,
+    };
+    let acl = AclConfig {
+        disabled: None,
+        enabled: None,
+        http_basic_auth: None,
+        ip: None,
+    };
+    let hiredis = HiRedisConfig {
+        keep_alive_sec: None,
+    };
+
+    let expected_blocks: [(&str, BTreeSet<String>); 5] = [
+        (
+            "/$defs/grpcConfig",
+            object_keys(&serde_json::to_value(GrpcConfig::default()).unwrap()),
+        ),
+        (
+            "/$defs/compatHiredisConfig",
+            object_keys(&serde_json::to_value(CompatHiRedisConfig::default()).unwrap()),
+        ),
+        (
+            "/$defs/corsConfig",
+            object_keys(&serde_json::to_value(CorsConfig::default()).unwrap()),
+        ),
+        (
+            "/$defs/aclRule",
+            object_keys(&serde_json::to_value(&acl).unwrap()),
+        ),
+        (
+            "/$defs/sslConfig",
+            object_keys(&serde_json::to_value(&ssl).unwrap()),
+        ),
+    ];
+
+    for schema_file in ["redis-web.schema.json", "webdis.schema.json"] {
+        let schema = load_json(&root.join(schema_file));
+
+        assert_eq!(
+            schema_property_keys(&schema, ""),
+            expected_top_level,
+            "{schema_file}: top-level properties must match Config fields plus $schema and legacy aliases"
+        );
+        assert_eq!(
+            schema_property_keys(&schema, "/properties/hiredis"),
+            object_keys(&serde_json::to_value(&hiredis).unwrap()),
+            "{schema_file}: hiredis properties must match HiRedisConfig fields"
+        );
+        for (pointer, expected) in &expected_blocks {
+            assert_eq!(
+                schema_property_keys(&schema, pointer),
+                *expected,
+                "{schema_file}: {pointer} properties must match the corresponding Config block fields"
+            );
+        }
+    }
+}
+
+fn validate_against_schema(
+    value: &Value,
+    schema: &Value,
+    root: &Value,
+    path: &str,
+) -> Result<(), String> {
+    let schema = match schema.get("$ref").and_then(Value::as_str) {
+        Some(reference) => {
+            let pointer = reference
+                .strip_prefix('#')
+                .ok_or_else(|| format!("{path}: unsupported $ref {reference}"))?;
+            root.pointer(pointer)
+                .ok_or_else(|| format!("{path}: unresolved $ref {reference}"))?
+        }
+        None => schema,
+    };
+
+    if let Some(options) = schema.get("oneOf").and_then(Value::as_array) {
+        let matches = options
+            .iter()
+            .filter(|option| validate_against_schema(value, option, root, path).is_ok())
+            .count();
+        if matches != 1 {
+            return Err(format!(
+                "{path}: value did not match exactly one oneOf branch"
+            ));
+        }
+    }
+
+    if let Some(expected) = schema.get("enum").and_then(Value::as_array) {
+        if !expected.contains(value) {
+            return Err(format!("{path}: value not in enum"));
+        }
+    }
+
+    if let Some(type_name) = schema.get("type").and_then(Value::as_str) {
+        let matches_type = match type_name {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+            "boolean" => value.is_boolean(),
+            other => return Err(format!("{path}: unsupported schema type {other}")),
+        };
+        if !matches_type {
+            return Err(format!("{path}: expected type {type_name}, got {value}"));
+        }
+    }
+
+    if let Some(minimum) = schema.get("minimum").and_then(Value::as_i64) {
+        if value.as_i64().map_or(true, |actual| actual < minimum) {
+            return Err(format!("{path}: value must be >= {minimum}"));
+        }
+    }
+    if let Some(min_length) = schema.get("minLength").and_then(Value::as_u64) {
+        if value
+            .as_str()
+            .map_or(true, |actual| actual.chars().count() < min_length as usize)
+        {
+            return Err(format!("{path}: string shorter than {min_length}"));
+        }
+    }
+
+    if let Some(items) = schema.get("items") {
+        if let Some(array) = value.as_array() {
+            let min_items = schema.get("minItems").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let max_items = schema
+                .get("maxItems")
+                .and_then(Value::as_u64)
+                .map(|max| max as usize);
+            if array.len() < min_items {
+                return Err(format!("{path}: array shorter than {min_items}"));
+            }
+            if let Some(max) = max_items {
+                if array.len() > max {
+                    return Err(format!("{path}: array longer than {max}"));
+                }
+            }
+            for (idx, item) in array.iter().enumerate() {
+                validate_against_schema(item, items, root, &format!("{path}[{idx}]"))?;
+            }
+        }
+    }
+
+    if let Some(object) = value.as_object() {
+        if let Some(required) = schema.get("required").and_then(Value::as_array) {
+            for key in required.iter().filter_map(Value::as_str) {
+                if !object.contains_key(key) {
+                    return Err(format!("{path}: missing required key {key}"));
+                }
+            }
+        }
+        let properties = schema.get("properties").and_then(Value::as_object);
+        let deny_unknown = schema.get("additionalProperties") == Some(&Value::Bool(false));
+        for (key, child) in object {
+            match properties.and_then(|props| props.get(key)) {
+                Some(child_schema) => {
+                    validate_against_schema(child, child_schema, root, &format!("{path}.{key}"))?
+                }
+                None if deny_unknown => {
+                    return Err(format!("{path}: unknown property {key}"));
+                }
+                None => {}
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Every canonical sample config must validate against `redis-web.schema.json`,
+/// including rejecting unknown keys. This prevents samples and schema from drifting apart.
+#[test]
+fn test_samples_validate_against_redis_web_schema() {
+    let root = workspace_root();
+    let schema = load_json(&root.join("redis-web.schema.json"));
+    for sample in [
+        "redis-web.json",
+        "redis-web.min.json",
+        "redis-web.prod.json",
+        "docs/examples/config/redis-web.grpc.json",
+    ] {
+        let value = load_json(&root.join(sample));
+        if let Err(err) = validate_against_schema(&value, &schema, &schema, "$") {
+            panic!("{sample} must validate against redis-web.schema.json: {err}");
+        }
+    }
+}
+
+/// The schema validator itself must reject unknown keys inside top-level and nested blocks,
+/// so the sample validation test cannot silently pass on drift.
+#[test]
+fn test_schema_validator_rejects_unknown_keys() {
+    let root = workspace_root();
+    let schema = load_json(&root.join("redis-web.schema.json"));
+
+    let top_level = load_json(&root.join("redis-web.min.json"));
+    let mut with_unknown = top_level.clone();
+    with_unknown["unknown_future_field"] = json!(true);
+    assert!(validate_against_schema(&with_unknown, &schema, &schema, "$").is_err());
+
+    let mut nested_unknown = top_level.clone();
+    nested_unknown["grpc"] = json!({ "unknown_nested": 1 });
+    assert!(validate_against_schema(&nested_unknown, &schema, &schema, "$").is_err());
 }

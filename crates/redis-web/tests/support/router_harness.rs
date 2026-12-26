@@ -41,7 +41,8 @@ impl FunctionalServer {
             pools,
             pubsub,
             None,
-        );
+        )
+        .expect("ACL config should be valid");
 
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
@@ -82,7 +83,8 @@ impl GrpcFunctionalServer {
             pools,
             pubsub,
             None,
-        );
+        )
+        .expect("ACL config should be valid");
 
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await

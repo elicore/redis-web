@@ -247,6 +247,26 @@ Use these defaults when a hard limit is desired for embedded clients.
 - `max_pipeline_commands`: command endpoint returns `400` when the request frame count
   exceeds this limit.
 
+## ACL Rules
+
+`acl` is an ordered list evaluated from top to bottom. When `acl` is configured,
+a client must match at least one rule (by `ip`, `http_basic_auth`, or both) or
+commands are denied. A matching rule allows commands by default, then applies
+its `disabled` and `enabled` command lists; later matching entries and rules win.
+Invalid `ip` values fail config load/startup instead of being ignored.
+
+To build an allowlist, disable everything with a catch-all rule first and then
+allow specific commands or authenticated clients:
+
+```json
+"acl": [
+  { "disabled": ["*"] },
+  { "http_basic_auth": "user:password", "enabled": ["GET", "SET"] }
+]
+```
+
+With no `acl` section, all commands are allowed for backward compatibility.
+
 ### Troubleshooting map
 
 If commands are unexpectedly failing with `-ERR forbidden`:

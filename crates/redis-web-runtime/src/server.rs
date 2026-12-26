@@ -37,15 +37,15 @@ pub fn build_router_with_dependencies(
     redis_pools: Arc<DatabasePoolRegistry>,
     pubsub_manager: PubSubManager,
     compat_hiredis: Option<Arc<crate::compat::CompatSessionManager>>,
-) -> Router {
+) -> Result<Router, ServerBuildError> {
     let components = build_runtime_with_dependencies(
         config,
         dependencies,
         redis_pools,
         pubsub_manager,
         compat_hiredis,
-    );
-    build_router_from_components(config, components)
+    )?;
+    Ok(build_router_from_components(config, components))
 }
 
 pub fn build_runtime_with_dependencies(
@@ -54,21 +54,22 @@ pub fn build_runtime_with_dependencies(
     redis_pools: Arc<DatabasePoolRegistry>,
     pubsub_manager: PubSubManager,
     compat_hiredis: Option<Arc<crate::compat::CompatSessionManager>>,
-) -> RuntimeComponents {
+) -> Result<RuntimeComponents, ServerBuildError> {
+    let acl = acl::Acl::new(config.acl.clone()).map_err(ServerBuildError::Acl)?;
     let app_state = Arc::new(AppState {
         redis_pools,
         default_database: config.database,
         request_parser: dependencies.request_parser,
         command_executor: dependencies.command_executor,
-        acl: acl::Acl::new(config.acl.clone()),
+        acl,
         pubsub: pubsub_manager,
         compat_hiredis: compat_hiredis.clone(),
     });
 
-    RuntimeComponents {
+    Ok(RuntimeComponents {
         app_state,
         compat_hiredis,
-    }
+    })
 }
 
 pub fn build_router_from_components(config: &Config, components: RuntimeComponents) -> Router {
@@ -159,13 +160,13 @@ pub fn build_runtime(config: &Config) -> Result<RuntimeComponents, ServerBuildEr
         command_executor: Arc::new(RedisCommandExecutor::new(redis_pools_shared.clone())),
     };
 
-    Ok(build_runtime_with_dependencies(
+    build_runtime_with_dependencies(
         config,
         dependencies,
         redis_pools_shared,
         pubsub_manager,
         compat_hiredis,
-    ))
+    )
 }
 
 /// Serves a pre-built Axum router on the configured host/port.
@@ -194,6 +195,7 @@ pub enum ServerBuildError {
     RedisPool(redis::RedisCreatePoolError),
     PubSub(::redis::RedisError),
     Compat(::redis::RedisError),
+    Acl(redis_web_core::acl::AclError),
 }
 
 impl std::fmt::Display for ServerBuildError {
@@ -209,6 +211,7 @@ impl std::fmt::Display for ServerBuildError {
                     "failed to create hiredis-compat session manager: {error}"
                 )
             }
+            ServerBuildError::Acl(error) => write!(f, "invalid ACL configuration: {error}"),
         }
     }
 }

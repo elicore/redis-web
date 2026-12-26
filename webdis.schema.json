@@ -103,7 +103,7 @@
     },
     "acl": {
       "type": "array",
-      "description": "Ordered list of ACL rules evaluated from top to bottom.",
+      "description": "Ordered list of ACL rules evaluated from top to bottom. When present, clients must match at least one rule to be allowed; a matching rule allows commands unless disabled. Use a catch-all disabled [\"*\"] rule first, followed by explicit allow rules, for an allowlist.",
       "items": {
         "$ref": "#/$defs/aclRule"
       }
@@ -140,7 +140,7 @@
   "$defs": {
     "aclRule": {
       "type": "object",
-      "description": "ACL rule that can allow or deny commands based on HTTP auth and/or IP address.",
+      "description": "ACL rule that allows commands for clients matching its HTTP auth and/or IP address, subject to its disabled/enabled command lists.",
       "additionalProperties": false,
       "properties": {
         "disabled": {
@@ -154,7 +154,7 @@
         },
         "enabled": {
           "type": "array",
-          "description": "Redis commands enabled despite previous disabled matches.",
+          "description": "Redis commands enabled for clients matching this rule; supersedes disabled entries in earlier or current matching rules.",
           "items": {
             "type": "string",
             "minLength": 1
@@ -167,7 +167,7 @@
         },
         "ip": {
           "type": "string",
-          "description": "IP address or CIDR range matched against the client."
+          "description": "IP address or CIDR range matched against the client. Invalid values are rejected at startup."
         }
       }
     },

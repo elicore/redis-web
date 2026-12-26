@@ -53,3 +53,8 @@ Example ACL section:
   { "http_basic_auth": "user:password", "enabled": ["DEBUG"] }
 ]
 ```
+
+Rules are ordered: when any `acl` rule is present, clients that match no rule are
+denied. For a strict allowlist, disable everything first and then allow explicitly
+(`{ "disabled": ["*"] }` followed by `enabled`/auth rules). Invalid IP/CIDR values
+fail startup.

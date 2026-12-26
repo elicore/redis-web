@@ -196,6 +196,8 @@ impl Config {
 
         let mut config: Self = loader.try_deserialize()?;
         config.apply_legacy_aliases();
+        crate::acl::Acl::new(config.acl.clone())
+            .map_err(|e| ConfigError::Message(format!("invalid ACL configuration: {e}")))?;
         Ok(config)
     }
 

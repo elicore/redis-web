@@ -81,7 +81,9 @@ jobs:
         run: cargo build --workspace
 
       - name: Check default redis-web surface
-        run: ./scripts/check-default-surface.sh
+        run: |
+          ./scripts/check-default-surface.sh
+          ./scripts/check-default-surface.sh --self-test
 
       - name: Check all features
         run: cargo check --workspace --all-targets --all-features
@@ -135,6 +137,8 @@ jobs:
       - name: Run Rust tests
         run: |
           cargo test --workspace --lib --all-features
+          cargo test -p redis-web-runtime --lib
+          cargo test -p redis-web-hiredis-compat
           cargo test -p redis-web --features compat \
             --test config_test \
             --test handler_test \
@@ -212,7 +216,10 @@ jobs:
         run: cargo test --release -p redis-web --tests --all-features --no-run
 
       - name: Run unit tests
-        run: cargo test --release --workspace --lib --all-features
+        run: |
+          cargo test --release --workspace --lib --all-features
+          cargo test --release -p redis-web-runtime --lib
+          cargo test --release -p redis-web-hiredis-compat
 
       - name: Run functional tests
         run: |
@@ -304,7 +311,10 @@ jobs:
         run: cargo test --release -p redis-web --tests --all-features --no-run
 
       - name: Run unit tests
-        run: cargo test --release --workspace --lib --all-features
+        run: |
+          cargo test --release --workspace --lib --all-features
+          cargo test --release -p redis-web-runtime --lib
+          cargo test --release -p redis-web-hiredis-compat
 
       - name: Run functional tests
         run: |

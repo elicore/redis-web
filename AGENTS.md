@@ -203,7 +203,11 @@ CI workflow:
 - Helper scripts expose a few operator hooks such as `CONFIG` in `start-redis-web.sh` and
   `HOST` / `PORT` in the hiredis benchmark workflow.
 
-> TODO: No Cargo feature-flag matrix is documented in this repository today.
+- Cargo features: `redis-web` and `redis-web-runtime` default to the REST/WS surface only.
+  Enable `compat` for `/__compat/*` hiredis sessions and `grpc` for the tonic gateway and
+  `redis-web-grpc` binary; `redis-web-bench` enables `grpc`. CI verifies the default surface
+  with `./scripts/check-default-surface.sh` (including `--self-test`) and all features with
+  `cargo check --workspace --all-targets --all-features`.
 
 ## Further Reading
 - [`README.md`](README.md)

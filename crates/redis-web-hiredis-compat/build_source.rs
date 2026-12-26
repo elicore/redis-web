@@ -62,6 +62,13 @@ impl fmt::Display for ResolveError {
 
 impl std::error::Error for ResolveError {}
 
+pub fn candidate_source_dirs(manifest_dir: &Path) -> [(&'static str, PathBuf); 2] {
+    [
+        ("submodule", manifest_dir.join(SUBMODULE_SOURCE_REL)),
+        ("vendored", manifest_dir.join(VENDORED_SOURCE_REL)),
+    ]
+}
+
 pub fn resolve_hiredis_source(
     manifest_dir: &Path,
     override_dir: Option<&Path>,
@@ -77,10 +84,7 @@ pub fn resolve_hiredis_source(
         });
     }
 
-    let candidates = [
-        ("submodule", manifest_dir.join(SUBMODULE_SOURCE_REL)),
-        ("vendored", manifest_dir.join(VENDORED_SOURCE_REL)),
-    ];
+    let candidates = candidate_source_dirs(manifest_dir);
     let matches: Vec<(&'static str, PathBuf)> = candidates
         .iter()
         .filter(|(_, path)| is_hiredis_source_dir(path))

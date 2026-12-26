@@ -69,6 +69,8 @@ test:
 
 test_unit:
 	cargo test --workspace --lib --all-features
+	cargo test -p redis-web-runtime --lib
+	cargo test -p redis-web-hiredis-compat
 
 test_functional:
 	cargo test -p redis-web --features compat --test config_test --test handler_test --test functional_interface_mapping_test --test functional_http_contract_test --test functional_ws_contract_test
@@ -87,6 +89,7 @@ test_compat:
 
 check_default_surface:
 	./scripts/check-default-surface.sh
+	./scripts/check-default-surface.sh --self-test
 	cargo check --workspace --all-targets --all-features
 
 perftest:

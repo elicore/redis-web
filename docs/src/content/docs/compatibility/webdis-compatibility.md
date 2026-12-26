@@ -172,7 +172,7 @@ Suggested focused commands:
 ```bash
 cargo test -p redis-web --test config_test
 cargo test -p redis-web --test integration_process_boot_test
-cargo test -p redis-web --test integration_hiredis_compat_test
+cargo test -p redis-web --features compat --test integration_hiredis_compat_test
 make compat_redispy_bootstrap
 make compat_redispy_audit
 make compat_ssl_audit
@@ -186,7 +186,7 @@ If these commands are not green, compatibility docs must not be treated as final
 ```bash
 cargo test -p redis-web --test config_test
 cargo test -p redis-web --test integration_process_boot_test
-cargo test -p redis-web --test integration_hiredis_compat_test
+cargo test -p redis-web --features compat --test integration_hiredis_compat_test
 make compat_redispy_bootstrap
 make compat_redispy_audit
 make compat_ssl_audit

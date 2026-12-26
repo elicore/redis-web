@@ -46,7 +46,7 @@ Use the repository test targets plus dedicated compat suites as they are added.
 Compatibility command targets:
 
 ```bash
-cargo test -p redis-web --test integration_hiredis_compat_test
+cargo test -p redis-web --features compat --test integration_hiredis_compat_test
 make test_hiredis_compat_fixture
 ```
 

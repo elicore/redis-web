@@ -140,6 +140,10 @@ to UNIX-domain socket connections.
 Use the `grpc` block to configure the gRPC listener and optional helper
 services for `redis-web-grpc`.
 
+Cargo feature requirement: the gRPC gateway and `redis-web-grpc` binary require
+building `redis-web`/`redis-web-runtime` with the `grpc` feature
+(`--features grpc`; `make test_grpc` enables it for tests).
+
 ```json
 {
   "transport_mode": "grpc",
@@ -276,6 +280,11 @@ Cross-origin CSRF protection:
 
 Use `compat_hiredis` to opt in to the session endpoints used by
 hiredis-compatible clients.
+
+Cargo feature requirement: build `redis-web`/`redis-web-runtime` with the
+`compat` feature (`--features compat`; `make test_compat` enables it for tests).
+A build without `compat` fails startup with `ServerBuildError::CompatFeatureDisabled`
+when `compat_hiredis.enabled` is true instead of silently ignoring it.
 
 ```json
 {

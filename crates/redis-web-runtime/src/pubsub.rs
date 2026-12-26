@@ -65,8 +65,8 @@ struct ChannelEntry {
 }
 
 enum Command {
-    Subscribe(String),
-    Unsubscribe(String),
+    Subscribe,
+    Unsubscribe,
 }
 
 enum PubSubEvent {
@@ -175,6 +175,51 @@ fn dispatch_message(
     true
 }
 
+async fn reconcile_subscriptions(
+    session: &mut dyn PubSubSession,
+    channels: &Mutex<HashMap<String, ChannelEntry>>,
+    subscribed: &mut HashSet<String>,
+) {
+    let wanted: HashSet<String> = lock_channels(channels).keys().cloned().collect();
+
+    let missing: Vec<String> = wanted.difference(subscribed).cloned().collect();
+    for channel in missing {
+        if !lock_channels(channels).contains_key(&channel) {
+            continue;
+        }
+        match session.subscribe(&channel).await {
+            Ok(()) => {
+                info!("Subscribed to {}", channel);
+                subscribed.insert(channel);
+            }
+            Err(error) => {
+                error!("Failed to subscribe to {}: {}", channel, error);
+            }
+        }
+    }
+
+    let wanted: HashSet<String> = lock_channels(channels).keys().cloned().collect();
+    let stale: Vec<String> = subscribed
+        .iter()
+        .filter(|channel| !wanted.contains(*channel))
+        .cloned()
+        .collect();
+    for channel in stale {
+        if lock_channels(channels).contains_key(&channel) {
+            continue;
+        }
+        match session.unsubscribe(&channel).await {
+            Ok(()) => {
+                info!("Unsubscribed from {}", channel);
+                subscribed.remove(&channel);
+            }
+            Err(error) => {
+                error!("Failed to unsubscribe from {}: {}", channel, error);
+            }
+        }
+    }
+}
+
 async fn run_pubsub_loop(
     connector: Arc<dyn PubSubConnector>,
     mut cmd_rx: mpsc::UnboundedReceiver<Command>,
@@ -194,52 +239,26 @@ async fn run_pubsub_loop(
         };
 
         let mut subscribed = HashSet::new();
-        let active_channels: Vec<String> = lock_channels(&channels).keys().cloned().collect();
-        for channel in active_channels {
-            match session.subscribe(&channel).await {
-                Ok(()) => {
-                    info!("Subscribed to {}", channel);
-                    subscribed.insert(channel);
-                }
-                Err(error) => error!("Failed to subscribe to {}: {}", channel, error),
-            }
-        }
+        reconcile_subscriptions(session.as_mut(), &channels, &mut subscribed).await;
 
         loop {
-            // Reconcile queued commands against the desired channel map. Commands may
-            // have been queued before a reconnect, so only act when they still match
-            // the current desired subscription state.
+            // Commands only wake the loop; the desired channel state lives in
+            // `channels`. Reconciliation below applies diffs and retries any
+            // previously failed SUBSCRIBE/UNSUBSCRIBE operations.
+            let mut disconnected = false;
             loop {
                 match cmd_rx.try_recv() {
-                    Ok(Command::Subscribe(channel)) => {
-                        let wanted = lock_channels(&channels).contains_key(&channel);
-                        if wanted && !subscribed.contains(&channel) {
-                            match session.subscribe(&channel).await {
-                                Ok(()) => {
-                                    info!("Subscribed to {}", channel);
-                                    subscribed.insert(channel);
-                                }
-                                Err(error) => {
-                                    error!("Failed to subscribe to {}: {}", channel, error);
-                                }
-                            }
-                        }
-                    }
-                    Ok(Command::Unsubscribe(channel)) => {
-                        let wanted = lock_channels(&channels).contains_key(&channel);
-                        if !wanted && subscribed.contains(&channel) {
-                            match session.unsubscribe(&channel).await {
-                                Ok(()) => info!("Unsubscribed from {}", channel),
-                                Err(error) => {
-                                    error!("Failed to unsubscribe from {}: {}", channel, error);
-                                }
-                            }
-                            subscribed.remove(&channel);
-                        }
-                    }
+                    Ok(Command::Subscribe | Command::Unsubscribe) => {}
                     Err(mpsc::error::TryRecvError::Empty) => break,
-                    Err(mpsc::error::TryRecvError::Disconnected) => return,
+                    Err(mpsc::error::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
                 }
+            }
+            reconcile_subscriptions(session.as_mut(), &channels, &mut subscribed).await;
+            if disconnected {
+                return;
             }
 
             match session.next_event(poll_interval).await {
@@ -265,6 +284,8 @@ async fn run_pubsub_loop(
 /// and increment a per-channel reference count. Dropping the last subscription removes
 /// the entry and enqueues an `Unsubscribe` command.
 pub struct PubSubManager {
+    // Intentionally unbounded so `PubSubSubscription::drop` can enqueue cleanup
+    // without blocking; the channel map itself is capped by `max_channels`.
     cmd_tx: mpsc::UnboundedSender<Command>,
     channels: Arc<Mutex<HashMap<String, ChannelEntry>>>,
     max_channels: usize,
@@ -316,7 +337,7 @@ impl Drop for PubSubSubscription {
         };
         if removed {
             map.remove(&self.channel);
-            let _ = self.cmd_tx.send(Command::Unsubscribe(self.channel.clone()));
+            let _ = self.cmd_tx.send(Command::Unsubscribe);
         }
     }
 }
@@ -388,11 +409,7 @@ impl PubSubManager {
 
         let (sender, rx) = broadcast::channel(BROADCAST_CAPACITY);
         map.insert(channel.clone(), ChannelEntry { sender, refs: 1 });
-        if self
-            .cmd_tx
-            .send(Command::Subscribe(channel.clone()))
-            .is_err()
-        {
+        if self.cmd_tx.send(Command::Subscribe).is_err() {
             map.remove(&channel);
             return Err(SubscribeError::Unavailable);
         }
@@ -580,6 +597,7 @@ fn with_cors(response: Response) -> Response {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
     use std::time::Duration;
     use tokio::sync::mpsc;
@@ -593,17 +611,38 @@ mod tests {
         input_tx: mpsc::UnboundedSender<FakeInput>,
         subscribe_calls: Mutex<Vec<String>>,
         unsubscribe_calls: Mutex<Vec<String>>,
+        fail_next_subscribe: AtomicBool,
+        fail_next_unsubscribe: AtomicBool,
     }
 
     struct FakePubSub {
         sessions: Mutex<Vec<Arc<FakeSessionState>>>,
+        fail_subscribe_on_new_session: AtomicBool,
     }
 
     impl FakePubSub {
         fn new() -> Arc<Self> {
             Arc::new(Self {
                 sessions: Mutex::new(Vec::new()),
+                fail_subscribe_on_new_session: AtomicBool::new(false),
             })
+        }
+
+        fn fail_next_subscribe(&self, index: usize) {
+            self.session(index)
+                .fail_next_subscribe
+                .store(true, Ordering::SeqCst);
+        }
+
+        fn fail_next_unsubscribe(&self, index: usize) {
+            self.session(index)
+                .fail_next_unsubscribe
+                .store(true, Ordering::SeqCst);
+        }
+
+        fn fail_subscribe_on_next_session(&self) {
+            self.fail_subscribe_on_new_session
+                .store(true, Ordering::SeqCst);
         }
 
         fn session_count(&self) -> usize {
@@ -654,23 +693,36 @@ mod tests {
     impl PubSubSession for FakeSession {
         fn subscribe<'a>(&'a mut self, channel: &'a str) -> BoxFuture<'a, Result<(), String>> {
             Box::pin(async move {
+                let fail = self.state.fail_next_subscribe.swap(false, Ordering::SeqCst);
                 self.state
                     .subscribe_calls
                     .lock()
                     .unwrap()
                     .push(channel.to_string());
-                Ok(())
+                if fail {
+                    Err("injected subscribe failure".to_string())
+                } else {
+                    Ok(())
+                }
             })
         }
 
         fn unsubscribe<'a>(&'a mut self, channel: &'a str) -> BoxFuture<'a, Result<(), String>> {
             Box::pin(async move {
+                let fail = self
+                    .state
+                    .fail_next_unsubscribe
+                    .swap(false, Ordering::SeqCst);
                 self.state
                     .unsubscribe_calls
                     .lock()
                     .unwrap()
                     .push(channel.to_string());
-                Ok(())
+                if fail {
+                    Err("injected unsubscribe failure".to_string())
+                } else {
+                    Ok(())
+                }
             })
         }
 
@@ -691,10 +743,15 @@ mod tests {
         fn connect(&self) -> BoxFuture<'_, Result<Box<dyn PubSubSession>, String>> {
             Box::pin(async move {
                 let (input_tx, input_rx) = mpsc::unbounded_channel();
+                let fail_subscribe = self
+                    .fail_subscribe_on_new_session
+                    .swap(false, Ordering::SeqCst);
                 let session = Arc::new(FakeSessionState {
                     input_tx,
                     subscribe_calls: Mutex::new(Vec::new()),
                     unsubscribe_calls: Mutex::new(Vec::new()),
+                    fail_next_subscribe: AtomicBool::new(fail_subscribe),
+                    fail_next_unsubscribe: AtomicBool::new(false),
                 });
                 self.sessions.lock().unwrap().push(session.clone());
                 Ok(Box::new(FakeSession {
@@ -849,6 +906,67 @@ mod tests {
 
         fake.send_message(1, "events", "after");
         assert_eq!(recv_with_timeout(&mut rx).await.unwrap(), "after");
+    }
+
+    #[tokio::test]
+    async fn failed_subscribe_is_retried_on_live_connection() {
+        let fake = FakePubSub::new();
+        let manager = test_manager(fake.clone(), MAX_LOCAL_CHANNELS);
+        wait_for_session(&fake, 0).await;
+
+        fake.fail_next_subscribe(0);
+        let _rx = manager.subscribe("flaky".into()).await.expect("subscribe");
+        wait_for("failed SUBSCRIBE and retry", || {
+            fake.subscribe_calls(0) == vec!["flaky".to_string(), "flaky".to_string()]
+        })
+        .await;
+        assert_eq!(
+            fake.session_count(),
+            1,
+            "retry should not require a reconnect"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_replay_subscribe_is_retried_after_reconnect() {
+        let fake = FakePubSub::new();
+        let manager = test_manager(fake.clone(), MAX_LOCAL_CHANNELS);
+        wait_for_session(&fake, 0).await;
+
+        let _rx = manager.subscribe("events".into()).await.expect("subscribe");
+        wait_for("initial SUBSCRIBE", || {
+            fake.subscribe_calls(0) == vec!["events".to_string()]
+        })
+        .await;
+
+        fake.fail_subscribe_on_next_session();
+        fake.close_session(0);
+        wait_for("reconnected session", || fake.session_count() >= 2).await;
+        wait_for("failed replay SUBSCRIBE and retry", || {
+            fake.subscribe_calls(1) == vec!["events".to_string(), "events".to_string()]
+        })
+        .await;
+        assert_eq!(fake.session_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn failed_unsubscribe_keeps_state_for_retry() {
+        let fake = FakePubSub::new();
+        let manager = test_manager(fake.clone(), MAX_LOCAL_CHANNELS);
+        wait_for_session(&fake, 0).await;
+
+        let rx = manager.subscribe("sticky".into()).await.expect("subscribe");
+        wait_for("initial SUBSCRIBE", || {
+            fake.subscribe_calls(0) == vec!["sticky".to_string()]
+        })
+        .await;
+
+        fake.fail_next_unsubscribe(0);
+        drop(rx);
+        wait_for("failed UNSUBSCRIBE and retry", || {
+            fake.unsubscribe_calls(0) == vec!["sticky".to_string(), "sticky".to_string()]
+        })
+        .await;
     }
 
     #[tokio::test]

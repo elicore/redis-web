@@ -185,12 +185,9 @@
     },
     "sslConfig": {
       "type": "object",
-      "description": "Configuration for TLS connections to Redis.",
+      "description": "Configuration for TLS connections to Redis. Only `enabled` is supported: TLS uses the system trust store via native-tls. Custom CA bundles, client certificates, and SNI overrides are not implemented and are rejected at startup when non-empty.",
       "required": [
-        "enabled",
-        "ca_cert_bundle",
-        "client_cert",
-        "client_key"
+        "enabled"
       ],
       "additionalProperties": false,
       "properties": {
@@ -200,23 +197,23 @@
         },
         "ca_cert_bundle": {
           "type": "string",
-          "description": "Path to the CA certificate bundle used to validate Redis."
+          "description": "Not supported. Must be empty or omitted; non-empty values are rejected at startup."
         },
         "path_to_certs": {
           "type": "string",
-          "description": "Optional directory containing trusted CA certificates."
+          "description": "Not supported. Must be empty or omitted; non-empty values are rejected at startup."
         },
         "client_cert": {
           "type": "string",
-          "description": "Client certificate presented to Redis."
+          "description": "Not supported. Must be empty or omitted; non-empty values are rejected at startup."
         },
         "client_key": {
           "type": "string",
-          "description": "Private key corresponding to client_cert."
+          "description": "Not supported. Must be empty or omitted; non-empty values are rejected at startup."
         },
         "redis_sni": {
           "type": "string",
-          "description": "Override SNI hostname when negotiating TLS with Redis."
+          "description": "Not supported. Must be empty or omitted; non-empty values are rejected at startup."
         }
       }
     }

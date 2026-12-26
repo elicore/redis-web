@@ -111,11 +111,53 @@ impl Default for GrpcConfig {
 #[derive(Deserialize, Serialize, Clone)]
 pub struct SslConfig {
     pub enabled: bool,
+    /// Unsupported. Must be empty or omitted; non-empty values are rejected at startup.
+    #[serde(default)]
     pub ca_cert_bundle: String,
+    /// Unsupported. Must be empty or omitted; non-empty values are rejected at startup.
     pub path_to_certs: Option<String>,
+    /// Unsupported. Must be empty or omitted; non-empty values are rejected at startup.
+    #[serde(default)]
     pub client_cert: String,
+    /// Unsupported. Must be empty or omitted; non-empty values are rejected at startup.
+    #[serde(default)]
     pub client_key: String,
+    /// Unsupported. Must be empty or omitted; non-empty values are rejected at startup.
     pub redis_sni: Option<String>,
+}
+
+impl SslConfig {
+    /// Returns the names of declared-but-unimplemented TLS fields that are non-empty.
+    ///
+    /// The Redis client currently only honors `enabled` (using system roots over
+    /// native-tls). Custom CA bundles, client identities, and SNI overrides are not
+    /// wired into the connector, so accepting them would silently no-op.
+    pub fn unsupported_non_empty_fields(&self) -> Vec<&'static str> {
+        let fields: [(&'static str, &str); 5] = [
+            ("ca_cert_bundle", self.ca_cert_bundle.as_str()),
+            ("path_to_certs", self.path_to_certs.as_deref().unwrap_or("")),
+            ("client_cert", self.client_cert.as_str()),
+            ("client_key", self.client_key.as_str()),
+            ("redis_sni", self.redis_sni.as_deref().unwrap_or("")),
+        ];
+        fields
+            .into_iter()
+            .filter(|(_, value)| !value.trim().is_empty())
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// Fails closed when any unsupported TLS field is populated.
+    pub fn validate_supported(&self) -> Result<(), String> {
+        let unsupported = self.unsupported_non_empty_fields();
+        if unsupported.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "unsupported ssl configuration field(s): {}; custom CA bundles, client certificates, and SNI overrides are not implemented. Remove these fields to use system roots with ssl.enabled, or disable ssl.",
+            unsupported.join(", ")
+        ))
+    }
 }
 
 impl fmt::Debug for SslConfig {
@@ -273,6 +315,9 @@ impl Config {
         }
         crate::acl::Acl::new(config.acl.clone())
             .map_err(|e| ConfigError::Message(format!("invalid ACL configuration: {e}")))?;
+        if let Some(ssl) = &config.ssl {
+            ssl.validate_supported().map_err(ConfigError::Message)?;
+        }
         Ok(config)
     }
 
@@ -578,7 +623,7 @@ mod tests {
     use serde_json::json;
 
     fn sample_config() -> Config {
-        Config::from_value(json!({
+        let mut config = Config::from_value(json!({
             "redis_host": "redis.internal",
             "redis_port": 6380,
             "http_host": "127.0.0.1",
@@ -588,15 +633,19 @@ mod tests {
                 "enabled": ["*"],
                 "http_basic_auth": "admin:super-secret-basic-auth",
                 "ip": "127.0.0.1"
-            }],
-            "ssl": {
-                "enabled": true,
-                "ca_cert_bundle": "/etc/redis-web/ca.pem",
-                "client_cert": "/etc/redis-web/client.pem",
-                "client_key": "/etc/redis-web/private-client.key"
-            }
+            }]
         }))
-        .expect("sample config should parse")
+        .expect("sample config should parse");
+        // Bypass validation so Debug redaction coverage still exercises populated TLS paths.
+        config.ssl = Some(SslConfig {
+            enabled: true,
+            ca_cert_bundle: "/etc/redis-web/ca.pem".to_string(),
+            path_to_certs: None,
+            client_cert: "/etc/redis-web/client.pem".to_string(),
+            client_key: "/etc/redis-web/private-client.key".to_string(),
+            redis_sni: None,
+        });
+        config
     }
 
     #[test]
@@ -635,5 +684,49 @@ mod tests {
         assert!(debug.contains("/etc/redis-web/client.pem"));
         assert!(debug.contains("/etc/redis-web/ca.pem"));
         assert!(debug.contains("enabled"));
+    }
+
+    #[test]
+    fn ssl_rejects_non_empty_unsupported_fields_even_when_enabled() {
+        for (field, value) in [
+            ("ca_cert_bundle", "/etc/ssl/custom-ca.pem"),
+            ("path_to_certs", "/etc/ssl/certs"),
+            ("client_cert", "/etc/ssl/client.pem"),
+            ("client_key", "/etc/ssl/client.key"),
+            ("redis_sni", "redis.internal"),
+        ] {
+            let mut ssl = json!({ "enabled": true });
+            ssl[field] = json!(value);
+            let err = Config::from_value(json!({ "ssl": ssl }))
+                .expect_err("unsupported TLS field must be rejected");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("unsupported ssl configuration field") && msg.contains(field),
+                "error should name {field}, got: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn ssl_rejects_non_empty_unsupported_fields_when_disabled() {
+        let err = Config::from_value(json!({
+            "ssl": {
+                "enabled": false,
+                "ca_cert_bundle": "/etc/ssl/custom-ca.pem"
+            }
+        }))
+        .expect_err("non-empty TLS fields with enabled=false must be rejected");
+        assert!(
+            err.to_string().contains("ca_cert_bundle"),
+            "error should name ca_cert_bundle, got: {err}"
+        );
+    }
+
+    #[test]
+    fn ssl_enabled_without_unsupported_fields_parses() {
+        let config = Config::from_value(json!({ "ssl": { "enabled": true } }))
+            .expect("enabled TLS without unsupported fields should parse");
+        assert!(config.ssl.as_ref().expect("ssl present").enabled);
+        assert!(config.get_redis_url().starts_with("rediss://"));
     }
 }

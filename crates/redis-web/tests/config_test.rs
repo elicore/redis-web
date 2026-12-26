@@ -405,10 +405,7 @@ fn test_redis_socket_rejects_ssl() {
     let config_json = r#"{
         "redis_socket": "/tmp/redis.sock",
         "ssl": {
-            "enabled": true,
-            "ca_cert_bundle": "ca.pem",
-            "client_cert": "cert.pem",
-            "client_key": "key.pem"
+            "enabled": true
         }
     }"#;
 
@@ -421,6 +418,59 @@ fn test_redis_socket_rejects_ssl() {
     assert!(
         msg.contains("ssl is not supported with redis_socket"),
         "error should explain ssl/socket incompatibility, got: {msg}"
+    );
+}
+
+/// Non-empty custom TLS fields are rejected at config load so they cannot silently no-op.
+#[test]
+fn test_ssl_unsupported_fields_rejected_at_config_load() {
+    let config_json = r#"{
+        "redis_host": "127.0.0.1",
+        "redis_port": 6379,
+        "ssl": {
+            "enabled": true,
+            "ca_cert_bundle": "/etc/redis-web/private-ca.pem"
+        }
+    }"#;
+
+    let mut file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
+    write!(file, "{}", config_json).unwrap();
+
+    let err = Config::new(file.path().to_str().unwrap())
+        .expect_err("non-empty unsupported TLS field should fail config validation");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("unsupported ssl configuration field") && msg.contains("ca_cert_bundle"),
+        "error should explain unsupported TLS fields, got: {msg}"
+    );
+}
+
+/// Programmatic config bypassing the loader is still rejected when opening connections.
+#[test]
+fn test_runtime_rejects_unsupported_ssl_fields() {
+    let mut config = Config::from_value(json!({ "ssl": { "enabled": true } })).unwrap();
+    config.ssl = Some(redis_web_core::config::SslConfig {
+        enabled: true,
+        ca_cert_bundle: String::new(),
+        path_to_certs: None,
+        client_cert: "/etc/redis-web/client.pem".to_string(),
+        client_key: String::new(),
+        redis_sni: None,
+    });
+
+    let err =
+        redis::create_pool(&config).expect_err("create_pool should reject unsupported TLS fields");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("unsupported ssl configuration field") && msg.contains("client_cert"),
+        "error should explain unsupported TLS fields, got: {msg}"
+    );
+
+    let pubsub_err = redis::create_pubsub_client(&config)
+        .expect_err("create_pubsub_client should reject unsupported TLS fields");
+    assert!(
+        pubsub_err.to_string().contains("client_cert"),
+        "pubsub error should explain unsupported TLS fields, got: {pubsub_err}"
     );
 }
 

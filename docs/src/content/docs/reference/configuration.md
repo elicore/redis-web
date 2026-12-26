@@ -113,6 +113,28 @@ These legacy process-manager keys are no longer accepted in config files:
 If an older config still uses them, remove them and move that behavior into the
 surrounding runtime environment instead.
 
+## TLS to Redis
+
+```json
+{
+  "ssl": {
+    "enabled": true
+  }
+}
+```
+
+Only `ssl.enabled` is currently implemented. When `true`, redis-web connects
+over `rediss://` using native-tls with the system trust store.
+
+Custom CA bundles (`ca_cert_bundle`, `path_to_certs`), client certificates
+(`client_cert`, `client_key`), and SNI overrides (`redis_sni`) are declared in
+the schema for compatibility but are **not implemented**. Setting any of them to
+a non-empty value is rejected at startup with a clear error instead of being
+silently ignored. Leave them empty or omitted.
+
+`ssl.enabled=true` cannot be combined with `redis_socket`; TLS does not apply
+to UNIX-domain socket connections.
+
 ## gRPC Surface
 
 Use the `grpc` block to configure the gRPC listener and optional helper

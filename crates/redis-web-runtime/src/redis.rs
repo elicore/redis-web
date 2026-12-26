@@ -244,6 +244,7 @@ pub fn create_pool_for_database(
 /// - `redis_socket` (UNIX socket) takes precedence over host/port URL settings.
 /// - TLS settings are applied only for TCP/TLS connections, not UNIX sockets.
 pub fn create_pubsub_client(config: &AppConfig) -> Result<redis::Client, redis::RedisError> {
+    validate_ssl_config(config)?;
     if let Some(socket) = config.redis_socket.as_deref() {
         info!(
             "Creating Redis pub/sub client over UNIX socket: {} (db={})",
@@ -281,6 +282,20 @@ fn ssl_enabled(config: &AppConfig) -> bool {
     config.ssl.as_ref().map(|ssl| ssl.enabled).unwrap_or(false)
 }
 
+fn validate_ssl_config(config: &AppConfig) -> Result<(), redis::RedisError> {
+    if let Some(ssl) = &config.ssl {
+        ssl.validate_supported().map_err(|message| {
+            error!("Invalid Redis TLS config: {message}");
+            redis::RedisError::from((
+                ErrorKind::InvalidClientConfig,
+                "unsupported ssl configuration",
+                message,
+            ))
+        })?;
+    }
+    Ok(())
+}
+
 fn redis_username_password(config: &AppConfig) -> (Option<String>, Option<String>) {
     let Some(auth) = &config.redis_auth else {
         return (None, None);
@@ -299,6 +314,7 @@ fn redis_username_password(config: &AppConfig) -> (Option<String>, Option<String
 }
 
 fn pool_connection_info(config: &AppConfig) -> Result<ConnectionInfo, redis::RedisError> {
+    validate_ssl_config(config)?;
     if let Some(socket) = config.redis_socket.as_deref() {
         if ssl_enabled(config) {
             error!(

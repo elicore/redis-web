@@ -1,4 +1,5 @@
 use crate::handler::AppState;
+use crate::pipeline::{CommandPipeline, CommandPipelineError};
 use futures::Stream;
 use redis::Value as RedisValue;
 use redis_web_core::config::{Config, DEFAULT_HTTP_MAX_REQUEST_SIZE};
@@ -42,13 +43,10 @@ impl proto::redis_gateway_server::RedisGateway for RedisGatewayService {
         let auth = auth_context(&request);
         let command = command_from_proto(self.state.default_database, request.into_inner())?;
 
-        authorize(&self.state, &auth, command.command_name.as_str())?;
-        let value = self
-            .state
-            .command_executor
-            .execute(&command)
+        let value = CommandPipeline::from_state(&self.state)
+            .execute(&auth, &command)
             .await
-            .map_err(command_error_to_status)?;
+            .map_err(pipeline_error_to_status)?;
 
         Ok(Response::new(proto::CommandReply {
             value: Some(redis_value_to_proto(value)?),
@@ -82,44 +80,32 @@ impl proto::redis_gateway_server::RedisGateway for RedisGatewayService {
                     Some(command_request) => {
                         match command_from_proto(default_database, command_request) {
                             Ok(command) => {
-                                if let Err(status) =
-                                    authorize(&state, &auth, command.command_name.as_str())
+                                match CommandPipeline::from_state(&state)
+                                    .execute(&auth, &command)
+                                    .await
                                 {
-                                    proto::StreamCommandReply {
-                                        correlation_id,
-                                        result: Some(proto::stream_command_reply::Result::Error(
-                                            status_to_stream_error(&status),
-                                        )),
-                                    }
-                                } else {
-                                    match state.command_executor.execute(&command).await {
-                                        Ok(value) => match redis_value_to_proto(value) {
-                                            Ok(value) => proto::StreamCommandReply {
-                                                correlation_id,
-                                                result: Some(
-                                                    proto::stream_command_reply::Result::Value(
-                                                        value,
-                                                    ),
-                                                ),
-                                            },
-                                            Err(status) => proto::StreamCommandReply {
-                                                correlation_id,
-                                                result: Some(
-                                                    proto::stream_command_reply::Result::Error(
-                                                        status_to_stream_error(&status),
-                                                    ),
-                                                ),
-                                            },
+                                    Ok(value) => match redis_value_to_proto(value) {
+                                        Ok(value) => proto::StreamCommandReply {
+                                            correlation_id,
+                                            result: Some(
+                                                proto::stream_command_reply::Result::Value(value),
+                                            ),
                                         },
-                                        Err(error) => proto::StreamCommandReply {
+                                        Err(status) => proto::StreamCommandReply {
                                             correlation_id,
                                             result: Some(
                                                 proto::stream_command_reply::Result::Error(
-                                                    command_error_to_stream_error(error),
+                                                    status_to_stream_error(&status),
                                                 ),
                                             ),
                                         },
-                                    }
+                                    },
+                                    Err(pipeline_error) => proto::StreamCommandReply {
+                                        correlation_id,
+                                        result: Some(proto::stream_command_reply::Result::Error(
+                                            pipeline_error_to_stream_error(pipeline_error),
+                                        )),
+                                    },
                                 }
                             }
                             Err(status) => proto::StreamCommandReply {
@@ -163,7 +149,9 @@ impl proto::redis_gateway_server::RedisGateway for RedisGatewayService {
             return Err(Status::invalid_argument("channel must not be empty"));
         }
 
-        authorize(&self.state, &auth, "SUBSCRIBE")?;
+        CommandPipeline::from_state(&self.state)
+            .authorize_command_name(&auth, "SUBSCRIBE")
+            .map_err(pipeline_error_to_status)?;
 
         let channel = inner.channel;
         let mut rx = self.state.pubsub.subscribe(channel.clone()).await;
@@ -341,14 +329,6 @@ where
     }
 }
 
-fn authorize(state: &AppState, auth: &AuthContext, command: &str) -> Result<(), Status> {
-    if state.acl.check_auth(auth, command) {
-        Ok(())
-    } else {
-        Err(Status::permission_denied("Forbidden"))
-    }
-}
-
 fn auth_context<T>(request: &Request<T>) -> AuthContext {
     AuthContext {
         client_ip: request.remote_addr().map(|addr| addr.ip()),
@@ -370,17 +350,15 @@ fn command_from_proto(
     if request.command.is_empty() {
         return Err(Status::invalid_argument("command must not be empty"));
     }
-    if request.database.unwrap_or(default_database as u32) > u8::MAX as u32 {
+    let target_database = request.database.unwrap_or(default_database as u32);
+    if target_database > u8::MAX as u32 {
         return Err(Status::invalid_argument(
             "database must be between 0 and 255",
         ));
     }
 
-    Ok(ExecutableCommand {
-        target_database: request.database.unwrap_or(default_database as u32) as u8,
-        command_name: request.command,
-        args: request.args,
-    })
+    ExecutableCommand::from_name_and_args(target_database as u8, request.command, request.args)
+        .map_err(|_| Status::invalid_argument("command must not be empty"))
 }
 
 pub fn redis_value_to_proto(value: RedisValue) -> Result<proto::RedisValue, Status> {
@@ -416,6 +394,23 @@ fn command_error_to_status(error: CommandExecutionError) -> Status {
     match error {
         CommandExecutionError::ServiceUnavailable(message) => Status::unavailable(message),
         CommandExecutionError::ExecutionFailed(message) => Status::internal(message),
+    }
+}
+
+fn pipeline_error_to_status(error: CommandPipelineError) -> Status {
+    match error {
+        CommandPipelineError::Forbidden => Status::permission_denied("Forbidden"),
+        CommandPipelineError::Execution(error) => command_error_to_status(error),
+    }
+}
+
+fn pipeline_error_to_stream_error(error: CommandPipelineError) -> proto::CommandError {
+    match error {
+        CommandPipelineError::Forbidden => proto::CommandError {
+            kind: 0,
+            message: "Forbidden".to_string(),
+        },
+        CommandPipelineError::Execution(error) => command_error_to_stream_error(error),
     }
 }
 

@@ -94,6 +94,9 @@ fn parse_http_request(input: ParseRequestInput<'_>) -> Result<ParsedRequest, Req
         args.push(body.to_vec());
     }
 
+    let command = ExecutableCommand::from_name_and_args(target_database, command_name, args)
+        .map_err(|_| RequestParseError::EmptyCommand)?;
+
     let mut output_format = OutputFormat::Json;
     if let Some(ext) = extension.as_deref() {
         if let Some(format) = OutputFormat::from_extension(ext) {
@@ -133,11 +136,7 @@ fn parse_http_request(input: ParseRequestInput<'_>) -> Result<ParsedRequest, Req
         .and_then(|ext| content_type_for_extension(ext));
 
     Ok(ParsedRequest {
-        command: ExecutableCommand {
-            target_database,
-            command_name,
-            args,
-        },
+        command,
         output_format,
         jsonp_callback,
         content_type_override,
@@ -175,6 +174,25 @@ mod tests {
     use super::*;
     use crate::interfaces::ParseRequestInput;
     use std::collections::HashMap;
+
+    #[test]
+    fn parser_rejects_empty_command() {
+        let params = HashMap::new();
+        for command_path in ["", "/"] {
+            let err = parse_http_request(ParseRequestInput {
+                command_path,
+                params: &params,
+                default_database: 0,
+                body: None,
+                etag_enabled: true,
+            })
+            .expect_err("empty command should fail");
+            assert!(
+                matches!(err, RequestParseError::EmptyCommand),
+                "path {command_path:?} produced {err:?}"
+            );
+        }
+    }
 
     #[test]
     fn parser_supports_db_prefix_and_suffix() {

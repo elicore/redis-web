@@ -1,4 +1,5 @@
 use crate::handler::{cross_origin_request_rejected, AppState};
+use crate::pipeline::{auth_context_from_headers, CommandPipeline, CommandPipelineError};
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, State};
@@ -8,8 +9,10 @@ use futures::{SinkExt, StreamExt};
 use redis::aio::MultiplexedConnection;
 use redis::Value;
 use redis_web_core::config::{CompatHiRedisConfig, Config};
-use redis_web_core::interfaces::AuthContext;
-use redis_web_core::resp;
+use redis_web_core::interfaces::{
+    AuthContext, CommandExecutor, ExecutableCommand, ExecutionFuture,
+};
+use redis_web_core::resp::{self, ParsedCommand};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
@@ -268,32 +271,34 @@ impl CompatSession {
         }
     }
 
-    async fn execute_command(&self, args: Vec<Vec<u8>>) -> Vec<u8> {
+    async fn execute_command(
+        &self,
+        state: &AppState,
+        auth: &AuthContext,
+        args: Vec<Vec<u8>>,
+    ) -> Vec<u8> {
         self.touch().await;
 
-        if args.is_empty() {
-            return b"-ERR Empty command\r\n".to_vec();
+        let command = match ExecutableCommand::from_parts(state.default_database, args) {
+            Ok(command) => command,
+            Err(_) => return b"-ERR Empty command\r\n".to_vec(),
+        };
+
+        let pipeline = CommandPipeline::from_state(state);
+        if is_pubsub_control(&command.command_name) {
+            if let Err(error) = pipeline.authorize(auth, &command) {
+                return pipeline_error_to_resp(error);
+            }
+            return self
+                .execute_pubsub_control(command.command_name.to_ascii_uppercase(), command.args)
+                .await;
         }
 
-        let command_name = String::from_utf8_lossy(&args[0]).to_ascii_uppercase();
-        match command_name.as_str() {
-            "SUBSCRIBE" | "PSUBSCRIBE" | "UNSUBSCRIBE" | "PUNSUBSCRIBE" => {
-                self.execute_pubsub_control(command_name, args[1..].to_vec())
-                    .await
-            }
-            _ => {
-                let mut redis_cmd = redis::cmd(&command_name);
-                for arg in args.iter().skip(1) {
-                    redis_cmd.arg(arg);
-                }
-
-                let mut conn = self.command_conn.lock().await;
-                let result: Result<Value, _> = redis_cmd.query_async(&mut *conn).await;
-                match result {
-                    Ok(value) => resp::value_to_resp(&value),
-                    Err(error) => format!("-ERR {}\r\n", error).into_bytes(),
-                }
-            }
+        let executor = SessionConnectionExecutor { session: self };
+        let pipeline = CommandPipeline::new(&state.acl, &executor);
+        match pipeline.execute(auth, &command).await {
+            Ok(value) => resp::value_to_resp(&value),
+            Err(error) => pipeline_error_to_resp(error),
         }
     }
 
@@ -405,6 +410,33 @@ impl CompatSession {
         let mut guard = self.pubsub_cmd_tx.lock().await;
         *guard = Some(tx.clone());
         Ok(tx)
+    }
+}
+
+struct SessionConnectionExecutor<'a> {
+    session: &'a CompatSession,
+}
+
+impl CommandExecutor for SessionConnectionExecutor<'_> {
+    fn execute<'a>(&'a self, request: &'a ExecutableCommand) -> ExecutionFuture<'a> {
+        Box::pin(async move {
+            let mut connection = self.session.command_conn.lock().await;
+            crate::executor::execute_redis_command(&mut *connection, request).await
+        })
+    }
+}
+
+fn is_pubsub_control(command_name: &str) -> bool {
+    matches!(
+        command_name.to_ascii_uppercase().as_str(),
+        "SUBSCRIBE" | "PSUBSCRIBE" | "UNSUBSCRIBE" | "PUNSUBSCRIBE"
+    )
+}
+
+fn pipeline_error_to_resp(error: CommandPipelineError) -> Vec<u8> {
+    match error {
+        CommandPipelineError::Forbidden => b"-ERR forbidden\r\n".to_vec(),
+        CommandPipelineError::Execution(error) => format!("-ERR {}\r\n", error).into_bytes(),
     }
 }
 
@@ -630,7 +662,7 @@ pub async fn command_raw(
         return with_cors((StatusCode::NOT_FOUND, Body::from("session not found")).into_response());
     };
 
-    let auth_header = extract_auth_header(&headers);
+    let auth = auth_context_from_headers(Some(addr.ip()), &headers);
 
     let mut buffer = body.to_vec();
     if buffer.is_empty() {
@@ -646,8 +678,8 @@ pub async fn command_raw(
         if buffer.is_empty() {
             break;
         }
-        match parse_next_command(&mut buffer) {
-            ParseResult::Command(args) => {
+        match resp::parse_next_command(&mut buffer) {
+            ParsedCommand::Command(args) => {
                 command_count += 1;
                 if command_count > manager.settings().max_pipeline_commands {
                     return with_cors(resp_plain(
@@ -656,21 +688,16 @@ pub async fn command_raw(
                     ));
                 }
 
-                if !is_command_allowed(&state, addr, auth_header.as_deref(), &args) {
-                    out.extend_from_slice(b"-ERR forbidden\r\n");
-                    continue;
-                }
-
-                let frame = session.execute_command(args).await;
+                let frame = session.execute_command(&state, &auth, args).await;
                 out.extend_from_slice(&frame);
             }
-            ParseResult::NeedMore => {
+            ParsedCommand::NeedMore => {
                 return with_cors(resp_plain(
                     StatusCode::BAD_REQUEST,
                     b"-ERR Incomplete RESP command\r\n".to_vec(),
                 ));
             }
-            ParseResult::Invalid => {
+            ParsedCommand::Invalid => {
                 return with_cors(resp_plain(
                     StatusCode::BAD_REQUEST,
                     b"-ERR Invalid RESP command\r\n".to_vec(),
@@ -746,17 +773,16 @@ pub async fn ws_raw(
         return with_cors((StatusCode::NOT_FOUND, Body::from("session not found")).into_response());
     };
 
-    let auth_header = extract_auth_header(&headers);
+    let auth = auth_context_from_headers(Some(addr.ip()), &headers);
 
-    ws.on_upgrade(move |socket| handle_ws(socket, state, session, addr, auth_header))
+    ws.on_upgrade(move |socket| handle_ws(socket, state, session, auth))
 }
 
 async fn handle_ws(
     socket: WebSocket,
     state: Arc<AppState>,
     session: Arc<CompatSession>,
-    addr: SocketAddr,
-    auth_header: Option<String>,
+    auth: AuthContext,
 ) {
     let (mut sender, mut receiver) = socket.split();
     let (tx, mut rx) = mpsc::channel::<Message>(128);
@@ -805,26 +831,15 @@ async fn handle_ws(
         }
 
         loop {
-            match parse_next_command(&mut buffer) {
-                ParseResult::Command(args) => {
-                    if !is_command_allowed(&state, addr, auth_header.as_deref(), &args) {
-                        if tx
-                            .send(Message::Binary(b"-ERR forbidden\r\n".to_vec().into()))
-                            .await
-                            .is_err()
-                        {
-                            return;
-                        }
-                        continue;
-                    }
-
-                    let frame = session.execute_command(args).await;
+            match resp::parse_next_command(&mut buffer) {
+                ParsedCommand::Command(args) => {
+                    let frame = session.execute_command(&state, &auth, args).await;
                     if tx.send(Message::Binary(frame.into())).await.is_err() {
                         return;
                     }
                 }
-                ParseResult::NeedMore => break,
-                ParseResult::Invalid => {
+                ParsedCommand::NeedMore => break,
+                ParsedCommand::Invalid => {
                     let _ = tx
                         .send(Message::Binary(b"-ERR Invalid RESP\r\n".to_vec().into()))
                         .await;
@@ -836,41 +851,13 @@ async fn handle_ws(
     }
 }
 
-fn is_command_allowed(
-    state: &Arc<AppState>,
-    addr: SocketAddr,
-    auth_header: Option<&str>,
-    args: &[Vec<u8>],
-) -> bool {
-    if args.is_empty() {
-        return true;
-    }
-
-    let command_name = String::from_utf8_lossy(&args[0]);
-    let auth = AuthContext {
-        client_ip: Some(addr.ip()),
-        authorization: auth_header.map(str::to_string),
-    };
-    state.acl.check_auth(&auth, command_name.as_ref())
-}
-
-fn extract_auth_header(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok())
-        .map(|s| s.to_string())
-}
-
 fn session_endpoint_allowed(
     state: &Arc<AppState>,
     addr: SocketAddr,
     headers: &HeaderMap,
     command: &str,
 ) -> bool {
-    let auth = AuthContext {
-        client_ip: Some(addr.ip()),
-        authorization: extract_auth_header(headers),
-    };
+    let auth = auth_context_from_headers(Some(addr.ip()), headers);
     state.acl.check_auth(&auth, command)
 }
 
@@ -903,33 +890,18 @@ fn cross_origin_forbidden_response() -> Response {
     )
 }
 
-enum ParseResult {
-    Command(Vec<Vec<u8>>),
-    NeedMore,
-    Invalid,
-}
-
-fn parse_next_command(buffer: &mut Vec<u8>) -> ParseResult {
-    match resp::parse_command(buffer.as_slice()) {
-        Ok(Some((args, consumed))) => {
-            buffer.drain(..consumed);
-            ParseResult::Command(args)
-        }
-        Ok(None) => ParseResult::NeedMore,
-        Err(_) => ParseResult::Invalid,
-    }
-}
-
 fn normalize_raw_session_path(raw: String) -> String {
     raw.strip_suffix(".raw").unwrap_or(raw.as_str()).to_string()
 }
 
 fn resp_plain(status: StatusCode, payload: Vec<u8>) -> Response {
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "text/plain")
-        .body(Body::from(payload))
-        .unwrap()
+    let mut response = Response::new(Body::from(payload));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("text/plain"),
+    );
+    response
 }
 
 fn with_cors(response: Response) -> Response {
@@ -960,5 +932,28 @@ mod tests {
         assert!(manager.record_create_attempt(first_ip).await);
         assert!(!manager.record_create_attempt(first_ip).await);
         assert!(manager.record_create_attempt(second_ip).await);
+    }
+
+    #[test]
+    fn pipeline_errors_map_to_resp_frames() {
+        assert_eq!(
+            pipeline_error_to_resp(CommandPipelineError::Forbidden),
+            b"-ERR forbidden\r\n"
+        );
+        assert_eq!(
+            pipeline_error_to_resp(CommandPipelineError::Execution(
+                redis_web_core::interfaces::CommandExecutionError::ExecutionFailed(
+                    "boom".to_string()
+                )
+            )),
+            b"-ERR boom\r\n"
+        );
+    }
+
+    #[test]
+    fn pubsub_control_matching_is_ascii_case_insensitive() {
+        assert!(is_pubsub_control("subscribe"));
+        assert!(is_pubsub_control("PUNSUBSCRIBE"));
+        assert!(!is_pubsub_control("GET"));
     }
 }

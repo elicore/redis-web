@@ -1,27 +1,23 @@
 use crate::handler::redis_value_to_json;
 use crate::handler::AppState;
+use crate::pipeline::{auth_context_from_headers, CommandPipeline, CommandPipelineError};
 use axum::{
     extract::{
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         ConnectInfo, State,
     },
-    http::{header, HeaderMap},
+    http::HeaderMap,
     response::Response,
 };
 use futures::{sink::SinkExt, stream::StreamExt};
-use redis_web_core::interfaces::{AuthContext, CommandExecutionError, ExecutableCommand};
+use redis_web_core::interfaces::{AuthContext, ExecutableCommand};
+use redis_web_core::resp::{self, ParsedCommand};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
 fn ws_auth_context(addr: SocketAddr, headers: &HeaderMap) -> AuthContext {
-    AuthContext {
-        client_ip: Some(addr.ip()),
-        authorization: headers
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string),
-    }
+    auth_context_from_headers(Some(addr.ip()), headers)
 }
 
 pub async fn ws_handler(
@@ -58,27 +54,39 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, auth: AuthContex
         if let Message::Text(text) = msg {
             // Parse message as JSON array: ["COMMAND", "arg1", "arg2"]
             if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&text) {
-                if parsed.is_empty() {
-                    continue;
-                }
-
-                let cmd_name = &parsed[0];
-                let args = &parsed[1..];
-
-                if !state.acl.check_auth(&auth, cmd_name) {
-                    let _ = tx
-                        .send(Message::Text(
-                            serde_json::json!({"error": "Forbidden"}).to_string().into(),
-                        ))
-                        .await;
-                    continue;
-                }
-
-                if cmd_name.eq_ignore_ascii_case("SUBSCRIBE") {
-                    if args.is_empty() {
+                let parts: Vec<Vec<u8>> =
+                    parsed.iter().map(|part| part.as_bytes().to_vec()).collect();
+                let command = match ExecutableCommand::from_parts(state.default_database, parts) {
+                    Ok(command) => command,
+                    Err(_) => {
+                        let _ = tx
+                            .send(Message::Text(
+                                serde_json::json!({"error": "Empty command"})
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await;
                         continue;
                     }
-                    let channel = args[0].clone();
+                };
+                let pipeline = CommandPipeline::from_state(&state);
+
+                if command.command_name.eq_ignore_ascii_case("SUBSCRIBE") {
+                    if matches!(
+                        pipeline.authorize(&auth, &command),
+                        Err(CommandPipelineError::Forbidden)
+                    ) {
+                        let _ = tx
+                            .send(Message::Text(
+                                serde_json::json!({"error": "Forbidden"}).to_string().into(),
+                            ))
+                            .await;
+                        continue;
+                    }
+                    if command.args.is_empty() {
+                        continue;
+                    }
+                    let channel = String::from_utf8_lossy(&command.args[0]).into_owned();
                     let mut pubsub_rx = state.pubsub.subscribe(channel).await;
                     let tx_clone = tx.clone();
 
@@ -87,13 +95,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, auth: AuthContex
                         loop {
                             match pubsub_rx.recv().await {
                                 Ok(msg) => {
-                                    let response = serde_json::json!({"message": msg}); // Webdis format?
-                                                                                        // Webdis format for pubsub: {"SUBSCRIBE":["message","channel","payload"]}
-                                                                                        // Actually, Webdis C format is: {"SUBSCRIBE": ["message", "channel", "payload"]}
-                                                                                        // But my PubSubManager only sends payload.
-                                                                                        // I should probably include channel in the broadcast message or change PubSubManager.
-                                                                                        // For now, let's just send the payload as a string or JSON.
-                                                                                        // Let's wrap it: {"message": payload}
+                                    let response = serde_json::json!({"message": msg});
                                     if tx_clone
                                         .send(Message::Text(response.to_string().into()))
                                         .await
@@ -109,20 +111,23 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, auth: AuthContex
                     continue;
                 }
 
-                let command = ExecutableCommand {
-                    target_database: state.default_database,
-                    command_name: cmd_name.clone(),
-                    args: args.iter().map(|arg| arg.as_bytes().to_vec()).collect(),
-                };
-
-                match state.command_executor.execute(&command).await {
+                match pipeline.execute(&auth, &command).await {
                     Ok(val) => {
                         let json_val = redis_value_to_json(val);
-                        let response = serde_json::json!({cmd_name: json_val});
+                        let mut response = serde_json::Map::new();
+                        response.insert(command.command_name, json_val);
+                        let response = serde_json::Value::Object(response);
                         // Axum 0.8 requires Utf8Bytes for Message::Text; .into() handles the conversion from String.
                         let _ = tx.send(Message::Text(response.to_string().into())).await;
                     }
-                    Err(e) => {
+                    Err(CommandPipelineError::Forbidden) => {
+                        let _ = tx
+                            .send(Message::Text(
+                                serde_json::json!({"error": "Forbidden"}).to_string().into(),
+                            ))
+                            .await;
+                    }
+                    Err(CommandPipelineError::Execution(e)) => {
                         let _ = tx
                             .send(Message::Text(
                                 serde_json::json!({"error": e.to_string()})
@@ -193,50 +198,43 @@ async fn handle_socket_raw(socket: WebSocket, state: Arc<AppState>, auth: AuthCo
 
         // Process any complete commands in the buffer
         loop {
-            match redis_web_core::resp::parse_command(&buffer) {
-                Ok(Some((args, consumed))) => {
-                    // Consume the bytes used by the command
-                    buffer.drain(..consumed);
-
-                    if args.is_empty() {
-                        continue;
-                    }
-
-                    let command_name = String::from_utf8_lossy(&args[0]).to_string();
-                    if !state.acl.check_auth(&auth, &command_name) {
-                        if sender
-                            .send(Message::Binary(b"-ERR forbidden\r\n".to_vec().into()))
-                            .await
-                            .is_err()
-                        {
-                            return;
+            match resp::parse_next_command(&mut buffer) {
+                ParsedCommand::Command(parts) => {
+                    let command = match ExecutableCommand::from_parts(state.default_database, parts)
+                    {
+                        Ok(command) => command,
+                        Err(_) => {
+                            if sender
+                                .send(Message::Binary(b"-ERR Empty command\r\n".to_vec().into()))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            continue;
                         }
-                        continue;
-                    }
-
-                    // Get a connection from the default DB pool.
-                    let command = ExecutableCommand {
-                        target_database: state.default_database,
-                        command_name,
-                        args: args[1..].to_vec(),
                     };
+                    let pipeline = CommandPipeline::from_state(&state);
 
-                    match state.command_executor.execute(&command).await {
+                    match pipeline.execute(&auth, &command).await {
                         Ok(val) => {
                             // Convert result to RESP and send as binary message
-                            let resp = redis_web_core::resp::value_to_resp(&val);
+                            let resp = resp::value_to_resp(&val);
                             if sender.send(Message::Binary(resp.into())).await.is_err() {
                                 return;
                             }
                         }
-                        Err(e) => {
-                            // Forward Redis error as RESP error
-                            let err_resp = match e {
-                                CommandExecutionError::ServiceUnavailable(message)
-                                | CommandExecutionError::ExecutionFailed(message) => {
-                                    format!("-ERR {message}\r\n")
-                                }
-                            };
+                        Err(CommandPipelineError::Forbidden) => {
+                            if sender
+                                .send(Message::Binary(b"-ERR forbidden\r\n".to_vec().into()))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        Err(CommandPipelineError::Execution(error)) => {
+                            let err_resp = format!("-ERR {error}\r\n");
                             if sender
                                 .send(Message::Binary(err_resp.into_bytes().into()))
                                 .await
@@ -247,24 +245,16 @@ async fn handle_socket_raw(socket: WebSocket, state: Arc<AppState>, auth: AuthCo
                         }
                     }
                 }
-                Ok(None) => break, // Need more data for a complete command
-                Err(e) => {
-                    let err_msg = match e {
-                        redis_web_core::resp::RespError::Incomplete => break, // Should not happen with current parser but handled for safety
-                        _ => {
-                            // Fatal command format error, clear buffer and inform client
-                            buffer.clear();
-                            "-ERR Invalid RESP\r\n"
-                        }
-                    };
-                    if err_msg.starts_with("-ERR") {
-                        if sender
-                            .send(Message::Binary(err_msg.as_bytes().to_vec().into()))
-                            .await
-                            .is_err()
-                        {
-                            return;
-                        }
+                ParsedCommand::NeedMore => break,
+                ParsedCommand::Invalid => {
+                    // Fatal command format error, clear buffer and inform client
+                    buffer.clear();
+                    if sender
+                        .send(Message::Binary(b"-ERR Invalid RESP\r\n".to_vec().into()))
+                        .await
+                        .is_err()
+                    {
+                        return;
                     }
                     break;
                 }

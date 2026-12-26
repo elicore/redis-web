@@ -13,15 +13,16 @@ use redis_web_core::format::{
     is_valid_jsonp_callback, json_value_response, select_jsonp_callback, OutputFormat,
 };
 use redis_web_core::interfaces::{
-    AuthContext, CommandExecutionError, CommandExecutor, ParseRequestInput, RequestParser,
+    CommandExecutionError, CommandExecutor, ParseRequestInput, RequestParser,
 };
-use redis_web_core::request::RequestParseError;
+use redis_web_core::request::{ParsedRequest, RequestParseError};
 use redis_web_core::resp;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tracing::error;
 
+use crate::pipeline::{auth_context_from_headers, CommandPipeline, CommandPipelineError};
 use crate::pubsub::PubSubManager;
 use sha1::{Digest, Sha1};
 
@@ -32,21 +33,7 @@ pub async fn handle_default_root(
     Query(params): Query<HashMap<String, String>>,
     default_root: String,
 ) -> Response {
-    let auth_header = headers
-        .get("Authorization")
-        .and_then(|h| h.to_str().ok())
-        .map(|s| s.to_string());
-
-    process_request(
-        default_root,
-        params,
-        None,
-        state,
-        addr,
-        auth_header,
-        headers,
-    )
-    .await
+    process_request(default_root, params, None, state, addr, headers).await
 }
 
 /// Shared application state injected into HTTP and WebSocket handlers.
@@ -85,13 +72,11 @@ pub async fn handle_options() -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(
         "Access-Control-Allow-Methods",
-        "GET, POST, PUT, OPTIONS".parse().unwrap(),
+        HeaderValue::from_static("GET, POST, PUT, OPTIONS"),
     );
     headers.insert(
         "Access-Control-Allow-Headers",
-        "Authorization, Content-Type, X-Requested-With"
-            .parse()
-            .unwrap(),
+        HeaderValue::from_static("Authorization, Content-Type, X-Requested-With"),
     );
     (StatusCode::OK, headers).into_response()
 }
@@ -109,24 +94,11 @@ pub async fn handle_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let auth_header = headers
-        .get("Authorization")
-        .and_then(|h| h.to_str().ok())
-        .map(|s| s.to_string());
     // Use the raw request URI path (percent-encoded) to preserve `%2f` and `%2e` semantics.
     // `Path<String>` would decode many percent-escapes before we can apply Webdis-compatible
     // segment decoding rules.
     let command = uri.path().trim_start_matches('/').to_string();
-    process_request(
-        command,
-        params,
-        Some(body.to_vec()),
-        state,
-        addr,
-        auth_header,
-        headers,
-    )
-    .await
+    process_request(command, params, Some(body.to_vec()), state, addr, headers).await
 }
 
 /// Handles `PUT` command requests where the URI encodes command parts and the
@@ -139,21 +111,8 @@ pub async fn handle_put(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let auth_header = headers
-        .get("Authorization")
-        .and_then(|h| h.to_str().ok())
-        .map(|s| s.to_string());
     let command = uri.path().trim_start_matches('/').to_string();
-    process_request(
-        command,
-        params,
-        Some(body.to_vec()),
-        state,
-        addr,
-        auth_header,
-        headers,
-    )
-    .await
+    process_request(command, params, Some(body.to_vec()), state, addr, headers).await
 }
 
 /// Handles `GET` command requests where the full Redis command is encoded in
@@ -165,12 +124,8 @@ pub async fn handle_get(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    let auth_header = headers
-        .get("Authorization")
-        .and_then(|h| h.to_str().ok())
-        .map(|s| s.to_string());
     let command = uri.path().trim_start_matches('/').to_string();
-    process_request(command, params, None, state, addr, auth_header, headers).await
+    process_request(command, params, None, state, addr, headers).await
 }
 
 /// Normalizes an HTTP request into a Redis command and emits a formatted HTTP response.
@@ -186,7 +141,6 @@ async fn process_request(
     body: Option<Vec<u8>>,
     state: Arc<AppState>,
     addr: SocketAddr,
-    auth_header: Option<String>,
     headers: HeaderMap,
 ) -> Response {
     let is_get_request = body.is_none();
@@ -198,14 +152,7 @@ async fn process_request(
         etag_enabled: body.is_none(),
     }) {
         Ok(parsed) => parsed,
-        Err(error) => {
-            let jsonp = select_jsonp_callback(&params).filter(|cb| is_valid_jsonp_callback(cb));
-            return json_value_response(
-                StatusCode::BAD_REQUEST,
-                json!({"error": request_parse_error_message(&error)}),
-                jsonp,
-            );
-        }
+        Err(error) => return parse_error_response(&error, &params),
     };
 
     // Reject cross-origin state-changing requests unless they carry a non-simple
@@ -228,181 +175,25 @@ async fn process_request(
         );
     }
 
-    // Check ACL
-    let auth = AuthContext {
-        client_ip: Some(addr.ip()),
-        authorization: auth_header,
-    };
-
-    if !state
-        .acl
-        .check_auth(&auth, parsed.command.command_name.as_str())
-    {
-        return json_value_response(
+    let auth = auth_context_from_headers(Some(addr.ip()), &headers);
+    let pipeline = CommandPipeline::from_state(&state);
+    let mut response = match pipeline.execute(&auth, &parsed.command).await {
+        Ok(val) => format_success_response(&parsed, val, &headers),
+        Err(CommandPipelineError::Forbidden) => json_value_response(
             StatusCode::FORBIDDEN,
             json!({"error": "Forbidden"}),
             parsed.jsonp_callback.as_deref(),
-        );
-    }
-
-    let execution = state.command_executor.execute(&parsed.command).await;
-
-    let mut response = match execution {
-        Ok(val) => {
-            if matches!(parsed.output_format, OutputFormat::Raw) {
-                // Raw mode: convert directly to RESP (Redis Serialization Protocol) bytes.
-                // This bypasses the JSON conversion and returns the exact wire protocol representation
-                // expected by Redis clients.
-                let bytes = resp::value_to_resp(&val);
-                Response::builder()
-                    .header(header::CONTENT_TYPE, "text/plain")
-                    .body(Body::from(bytes))
-                    .unwrap()
-            } else if matches!(parsed.output_format, OutputFormat::Text) {
-                // Text/binary mode: return only the string value bytes with a MIME type
-                // implied by the suffix (.txt, .html, .png, etc.).
-                let bytes = match redis_value_to_bytes(val) {
-                    Some(b) => b,
-                    None => {
-                        return json_value_response(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            json!({"error": "Text output supports only string/binary Redis replies"}),
-                            None,
-                        );
-                    }
-                };
-
-                // Compute ETag for GET requests (body is None).
-                let etag = if parsed.etag_enabled {
-                    let mut hasher = Sha1::new();
-                    hasher.update(parsed.command.command_name.as_bytes());
-                    for arg in &parsed.command.args {
-                        hasher.update(arg);
-                    }
-                    hasher.update(&bytes);
-                    let tag = format!("\"{:x}\"", hasher.finalize());
-
-                    if let Some(if_none_match) = headers
-                        .get(header::IF_NONE_MATCH)
-                        .and_then(|h| h.to_str().ok())
-                    {
-                        if if_none_match == tag {
-                            let mut resp = StatusCode::NOT_MODIFIED.into_response();
-                            resp.headers_mut()
-                                .insert(header::ETAG, tag.parse().unwrap());
-                            return resp;
-                        }
-                    }
-                    Some(tag)
-                } else {
-                    None
-                };
-
-                let mut resp = Response::builder()
-                    .status(StatusCode::OK)
-                    .body(Body::from(bytes))
-                    .unwrap();
-                if let Some(tag) = etag {
-                    resp.headers_mut()
-                        .insert(header::ETAG, tag.parse().unwrap());
-                }
-                resp
-            } else {
-                let mut json_val = redis_value_to_json(val);
-
-                // Special handling for INFO command to return structured JSON
-                if (parsed.command.command_name.eq_ignore_ascii_case("INFO")
-                    || (parsed.command.command_name.eq_ignore_ascii_case("CLUSTER")
-                        && parsed
-                            .command
-                            .args
-                            .get(0)
-                            .map(|a| bytes_eq_ignore_ascii_case(a, b"INFO"))
-                            .unwrap_or(false)))
-                    && json_val.is_string()
-                {
-                    if let Some(s) = json_val.as_str() {
-                        json_val = parse_info_output(s);
-                    }
-                }
-
-                // Compute ETag for GET requests (body is None)
-                let etag = if parsed.etag_enabled {
-                    let mut hasher = Sha1::new();
-                    hasher.update(parsed.command.command_name.as_bytes());
-                    for arg in &parsed.command.args {
-                        hasher.update(arg);
-                    }
-                    if let Some(cb) = parsed.jsonp_callback.as_deref() {
-                        hasher.update(cb.as_bytes());
-                    }
-                    // Use the string representation of json_val for stable hashing
-                    hasher.update(json_val.to_string().as_bytes());
-                    let tag = format!("\"{:x}\"", hasher.finalize());
-
-                    if let Some(if_none_match) = headers
-                        .get(header::IF_NONE_MATCH)
-                        .and_then(|h| h.to_str().ok())
-                    {
-                        if if_none_match == tag {
-                            let mut resp = StatusCode::NOT_MODIFIED.into_response();
-                            resp.headers_mut()
-                                .insert(header::ETAG, tag.parse().unwrap());
-                            return resp;
-                        }
-                    }
-                    Some(tag)
-                } else {
-                    None
-                };
-
-                // Note: ETag must vary by JSONP callback, since the response body changes.
-                let mut resp = parsed.output_format.format_response(
-                    parsed.command.command_name.as_str(),
-                    json_val,
-                    parsed.jsonp_callback.as_deref(),
-                );
-                if let Some(tag) = etag {
-                    resp.headers_mut()
-                        .insert(header::ETAG, tag.parse().unwrap());
-                }
-                resp
-            }
-        }
-        Err(error) => {
+        ),
+        Err(CommandPipelineError::Execution(error)) => {
             error!(
                 "Redis command execution failed: command={} db={} client={} error={}",
                 parsed.command.command_name, parsed.command.target_database, addr, error
             );
-            if matches!(parsed.output_format, OutputFormat::Raw) {
-                // Raw Error: -ERR message
-                let err_msg = format!("-ERR {}\r\n", error);
-                Response::builder()
-                    .header(header::CONTENT_TYPE, "text/plain")
-                    .body(Body::from(err_msg))
-                    .unwrap()
-            } else if matches!(parsed.output_format, OutputFormat::Text) {
-                // Text errors mirror the original Webdis behavior: errors are plain text.
-                let status = match error {
-                    CommandExecutionError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-                    CommandExecutionError::ExecutionFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
-                };
-                Response::builder()
-                    .status(status)
-                    .header(header::CONTENT_TYPE, "text/plain")
-                    .body(Body::from(error.to_string()))
-                    .unwrap()
-            } else {
-                let status = match error {
-                    CommandExecutionError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-                    CommandExecutionError::ExecutionFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
-                };
-                json_value_response(
-                    status,
-                    json!({"error": error.to_string()}),
-                    parsed.jsonp_callback.as_deref(),
-                )
-            }
+            error_response(
+                &error,
+                parsed.output_format,
+                parsed.jsonp_callback.as_deref(),
+            )
         }
     };
 
@@ -433,7 +224,7 @@ async fn process_request(
             if let Some(ct) = parsed.extension_content_type {
                 response
                     .headers_mut()
-                    .insert(header::CONTENT_TYPE, ct.parse().unwrap());
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
             }
         }
     }
@@ -441,8 +232,168 @@ async fn process_request(
     response
 }
 
-fn bytes_eq_ignore_ascii_case(lhs: &[u8], rhs: &[u8]) -> bool {
-    lhs.eq_ignore_ascii_case(rhs)
+fn parse_error_response(error: &RequestParseError, params: &HashMap<String, String>) -> Response {
+    let jsonp = select_jsonp_callback(params).filter(|cb| is_valid_jsonp_callback(cb));
+    json_value_response(
+        StatusCode::BAD_REQUEST,
+        json!({"error": request_parse_error_message(error)}),
+        jsonp,
+    )
+}
+
+/// Computes an ETag from the normalized command, JSONP callback, and response bytes.
+fn compute_etag(parsed: &ParsedRequest, body_bytes: &[u8]) -> String {
+    let mut hasher = Sha1::new();
+    hasher.update(parsed.command.command_name.as_bytes());
+    for arg in &parsed.command.args {
+        hasher.update(arg);
+    }
+    if let Some(cb) = parsed.jsonp_callback.as_deref() {
+        hasher.update(cb.as_bytes());
+    }
+    hasher.update(body_bytes);
+    format!("\"{:x}\"", hasher.finalize())
+}
+
+fn if_none_match(headers: &HeaderMap, tag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|header_value| header_value.to_str().ok())
+        .is_some_and(|value| value == tag)
+}
+
+fn not_modified_response(tag: &str) -> Response {
+    let mut response = StatusCode::NOT_MODIFIED.into_response();
+    insert_header(&mut response, header::ETAG, tag);
+    response
+}
+
+fn attach_etag(mut response: Response, etag: Option<&str>) -> Response {
+    if let Some(tag) = etag {
+        insert_header(&mut response, header::ETAG, tag);
+    }
+    response
+}
+
+fn insert_header(response: &mut Response, name: header::HeaderName, value: &str) {
+    if let Ok(header_value) = HeaderValue::from_str(value) {
+        response.headers_mut().insert(name, header_value);
+    }
+}
+
+fn plain_text_response(status: StatusCode, body: Vec<u8>) -> Response {
+    let mut response = Response::new(Body::from(body));
+    *response.status_mut() = status;
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    response
+}
+
+fn format_success_response(
+    parsed: &ParsedRequest,
+    value: RedisValue,
+    headers: &HeaderMap,
+) -> Response {
+    match parsed.output_format {
+        OutputFormat::Raw => {
+            // Raw mode: convert directly to RESP (Redis Serialization Protocol) bytes.
+            let body_bytes = resp::value_to_resp(&value);
+            let etag = parsed
+                .etag_enabled
+                .then(|| compute_etag(parsed, &body_bytes));
+            if let Some(tag) = etag.as_deref() {
+                if if_none_match(headers, tag) {
+                    return not_modified_response(tag);
+                }
+            }
+            let response = plain_text_response(StatusCode::OK, body_bytes);
+            attach_etag(response, etag.as_deref())
+        }
+        OutputFormat::Text => {
+            // Text/binary mode: return only the string value bytes with a MIME type
+            // implied by the suffix (.txt, .html, .png, etc.).
+            let Some(body_bytes) = redis_value_to_bytes(value) else {
+                return json_value_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({"error": "Text output supports only string/binary Redis replies"}),
+                    None,
+                );
+            };
+            let etag = parsed
+                .etag_enabled
+                .then(|| compute_etag(parsed, &body_bytes));
+            if let Some(tag) = etag.as_deref() {
+                if if_none_match(headers, tag) {
+                    return not_modified_response(tag);
+                }
+            }
+            let response = plain_text_response(StatusCode::OK, body_bytes);
+            attach_etag(response, etag.as_deref())
+        }
+        OutputFormat::Json => {
+            let mut json_val = redis_value_to_json(value);
+            if is_info_request(&parsed.command) && json_val.is_string() {
+                if let Some(s) = json_val.as_str() {
+                    json_val = parse_info_output(s);
+                }
+            }
+            let canonical_json = json_val.to_string();
+            let etag = parsed
+                .etag_enabled
+                .then(|| compute_etag(parsed, canonical_json.as_bytes()));
+            if let Some(tag) = etag.as_deref() {
+                if if_none_match(headers, tag) {
+                    return not_modified_response(tag);
+                }
+            }
+            let response = parsed.output_format.format_response(
+                parsed.command.command_name.as_str(),
+                json_val,
+                parsed.jsonp_callback.as_deref(),
+            );
+            attach_etag(response, etag.as_deref())
+        }
+    }
+}
+
+fn is_info_request(command: &redis_web_core::interfaces::ExecutableCommand) -> bool {
+    command.command_name.eq_ignore_ascii_case("INFO")
+        || (command.command_name.eq_ignore_ascii_case("CLUSTER")
+            && command
+                .args
+                .first()
+                .is_some_and(|arg| arg.eq_ignore_ascii_case(b"INFO")))
+}
+
+fn error_status(error: &CommandExecutionError) -> StatusCode {
+    match error {
+        CommandExecutionError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+        CommandExecutionError::ExecutionFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+fn error_response(
+    error: &CommandExecutionError,
+    format: OutputFormat,
+    jsonp_callback: Option<&str>,
+) -> Response {
+    let message = error.to_string();
+    match format {
+        OutputFormat::Raw => {
+            // Raw Error: -ERR message
+            plain_text_response(StatusCode::OK, format!("-ERR {message}\r\n").into_bytes())
+        }
+        OutputFormat::Text => {
+            // Text errors mirror the original Webdis behavior: errors are plain text.
+            plain_text_response(error_status(error), message.into_bytes())
+        }
+        OutputFormat::Json => json_value_response(
+            error_status(error),
+            json!({"error": message}),
+            jsonp_callback,
+        ),
+    }
 }
 
 fn request_parse_error_message(error: &RequestParseError) -> String {
@@ -683,5 +634,101 @@ fn redis_value_to_bytes(v: RedisValue) -> Option<Vec<u8>> {
         RedisValue::SimpleString(s) => Some(s.into_bytes()),
         RedisValue::Okay => Some(b"OK".to_vec()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use redis_web_core::interfaces::ExecutableCommand;
+
+    fn parsed_request(format: OutputFormat, jsonp_callback: Option<&str>) -> ParsedRequest {
+        ParsedRequest {
+            command: ExecutableCommand {
+                target_database: 0,
+                command_name: "GET".to_string(),
+                args: vec![b"key".to_vec()],
+            },
+            output_format: format,
+            jsonp_callback: jsonp_callback.map(str::to_string),
+            content_type_override: None,
+            extension_content_type: None,
+            etag_enabled: true,
+        }
+    }
+
+    async fn response_body(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body collect");
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn compute_etag_is_stable_and_varies_with_inputs() {
+        let parsed = parsed_request(OutputFormat::Json, None);
+        let tag = compute_etag(&parsed, b"body");
+        assert_eq!(tag, compute_etag(&parsed, b"body"));
+        assert!(tag.starts_with('"') && tag.ends_with('"'));
+        assert_eq!(tag.len(), 42);
+        assert_ne!(tag, compute_etag(&parsed, b"other"));
+        assert_ne!(
+            tag,
+            compute_etag(&parsed_request(OutputFormat::Json, Some("cb")), b"body")
+        );
+        let mut other_command = parsed.clone();
+        other_command.command.args.push(b"extra".to_vec());
+        assert_ne!(tag, compute_etag(&other_command, b"body"));
+    }
+
+    #[test]
+    fn if_none_match_ignores_invalid_header_values() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"abc\""));
+        assert!(if_none_match(&headers, "\"abc\""));
+        assert!(!if_none_match(&headers, "\"def\""));
+
+        let mut invalid = HeaderMap::new();
+        let value = HeaderValue::from_bytes(b"\xff").expect("obs-text header value");
+        invalid.insert(header::IF_NONE_MATCH, value);
+        assert!(!if_none_match(&invalid, "\"abc\""));
+    }
+
+    #[tokio::test]
+    async fn error_response_maps_status_and_format() {
+        let unavailable = CommandExecutionError::ServiceUnavailable("unavailable".to_string());
+        let failed = CommandExecutionError::ExecutionFailed("failed".to_string());
+
+        let raw = error_response(&failed, OutputFormat::Raw, None);
+        assert_eq!(raw.status(), StatusCode::OK);
+        assert_eq!(
+            raw.headers()[header::CONTENT_TYPE],
+            HeaderValue::from_static("text/plain")
+        );
+        assert_eq!(response_body(raw).await, "-ERR failed\r\n");
+
+        let text = error_response(&unavailable, OutputFormat::Text, None);
+        assert_eq!(text.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            text.headers()[header::CONTENT_TYPE],
+            HeaderValue::from_static("text/plain")
+        );
+        assert_eq!(response_body(text).await, "unavailable");
+
+        let json = error_response(&failed, OutputFormat::Json, None);
+        assert_eq!(json.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            json.headers()[header::CONTENT_TYPE],
+            HeaderValue::from_static("application/json")
+        );
+        assert_eq!(response_body(json).await, r#"{"error":"failed"}"#);
+
+        let jsonp = error_response(&unavailable, OutputFormat::Json, Some("cb"));
+        assert_eq!(jsonp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            jsonp.headers()[header::CONTENT_TYPE],
+            HeaderValue::from_static("application/javascript; charset=utf-8")
+        );
+        assert_eq!(response_body(jsonp).await, r#"cb({"error":"unavailable"})"#);
     }
 }

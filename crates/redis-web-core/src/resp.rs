@@ -128,6 +128,26 @@ pub fn parse_command(buffer: &[u8]) -> Result<Option<(Vec<Vec<u8>>, usize)>, Res
     Ok(Some((args, cursor.position() as usize)))
 }
 
+/// Result of attempting to pull one complete RESP command off a stream buffer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ParsedCommand {
+    Command(Vec<Vec<u8>>),
+    NeedMore,
+    Invalid,
+}
+
+/// Parses and consumes the next complete RESP command from `buffer`.
+pub fn parse_next_command(buffer: &mut Vec<u8>) -> ParsedCommand {
+    match parse_command(buffer.as_slice()) {
+        Ok(Some((args, consumed))) => {
+            buffer.drain(..consumed);
+            ParsedCommand::Command(args)
+        }
+        Ok(None) => ParsedCommand::NeedMore,
+        Err(_) => ParsedCommand::Invalid,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,5 +211,20 @@ mod tests {
     fn test_parse_incomplete_bulk_within_limit_does_not_allocate() {
         let input = b"*1\r\n$1000000\r\nshort";
         assert!(parse_command(input).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_parse_next_command_consumes_only_one_frame() {
+        let mut buffer = b"*1\r\n$4\r\nPING\r\n*1\r\n$4\r\nECHO\r\n".to_vec();
+        assert_eq!(
+            parse_next_command(&mut buffer),
+            ParsedCommand::Command(vec![b"PING".to_vec()])
+        );
+        assert_eq!(
+            parse_next_command(&mut buffer),
+            ParsedCommand::Command(vec![b"ECHO".to_vec()])
+        );
+        assert!(buffer.is_empty());
+        assert_eq!(parse_next_command(&mut buffer), ParsedCommand::NeedMore);
     }
 }

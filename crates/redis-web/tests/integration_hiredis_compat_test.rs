@@ -406,6 +406,62 @@ async fn test_compat_forbidden_command_and_auth() {
 }
 
 #[tokio::test]
+async fn test_compat_acl_denial_matches_http_contract() {
+    let mut config = compat_enabled_config();
+    config
+        .as_object_mut()
+        .unwrap()
+        .insert("acl".to_string(), json!([{"disabled": ["FLUSHALL"]}]));
+    let server = spawn_server_with_compat_config(config).await;
+    let client = Client::new();
+
+    let body = create_compat_session(&client, server.port).await;
+    let compat_id = body["id"].as_str().expect("id missing").to_string();
+
+    let http_denied = client
+        .get(format!("http://127.0.0.1:{}/FLUSHALL", server.port))
+        .send()
+        .await
+        .expect("HTTP denied request failed");
+    assert_eq!(http_denied.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let compat_denied = client
+        .post(format!(
+            "http://127.0.0.1:{}/__compat/cmd/{}.raw",
+            server.port, compat_id
+        ))
+        .body(resp_command(&["FLUSHALL"]))
+        .send()
+        .await
+        .expect("compat denied request failed");
+    assert_eq!(compat_denied.status(), reqwest::StatusCode::OK);
+    let compat_denied_body = compat_denied.bytes().await.expect("body read failed");
+    assert_eq!(compat_denied_body.as_ref(), b"-ERR forbidden\r\n");
+
+    let http_allowed = client
+        .get(format!("http://127.0.0.1:{}/ECHO/parity", server.port))
+        .send()
+        .await
+        .expect("HTTP allowed request failed");
+    assert_eq!(http_allowed.status(), reqwest::StatusCode::OK);
+    let http_body: serde_json::Value = http_allowed.json().await.expect("json body");
+    assert_eq!(http_body["ECHO"], "parity");
+
+    let compat_allowed = client
+        .post(format!(
+            "http://127.0.0.1:{}/__compat/cmd/{}.raw",
+            server.port, compat_id
+        ))
+        .body(resp_command(&["ECHO", "parity"]))
+        .send()
+        .await
+        .expect("compat allowed request failed");
+    assert_eq!(compat_allowed.status(), reqwest::StatusCode::OK);
+    let compat_allowed_body = compat_allowed.bytes().await.expect("body read failed");
+    assert_eq!(compat_allowed_body.as_ref(), b"$6\r\nparity\r\n");
+}
+
+#[tokio::test]
 async fn test_compat_stream_pubsub_message() {
     let server = spawn_server_with_compat_config(compat_enabled_config()).await;
     let client = Client::new();

@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 pub const DEFAULT_HTTP_THREADS: usize = 4;
 pub const DEFAULT_POOL_SIZE_PER_THREAD: usize = 10;
-pub const DEFAULT_HTTP_MAX_REQUEST_SIZE: usize = 128 * 1024 * 1024;
+pub const DEFAULT_HTTP_MAX_REQUEST_SIZE: usize = 16 * 1024 * 1024;
+pub const DEFAULT_HTTP_REQUEST_TIMEOUT_SECS: u64 = 30;
+pub const DEFAULT_HTTP_HEADER_READ_TIMEOUT_SECS: u64 = 10;
 pub const DEFAULT_VERBOSITY: usize = 4;
 pub const DEFAULT_DATABASE: u8 = 0;
 
@@ -53,6 +55,10 @@ pub struct Config {
     #[serde(default = "default_grpc")]
     pub grpc: GrpcConfig,
     pub http_max_request_size: Option<usize>,
+    /// Maximum duration (in seconds) for a request to produce a response.
+    pub http_request_timeout_sec: Option<u64>,
+    /// Maximum duration (in seconds) to read the HTTP request headers.
+    pub http_header_read_timeout_sec: Option<u64>,
     /// Cross-origin CORS policy. No wildcard is emitted unless explicitly configured.
     #[serde(default)]
     pub cors: Option<CorsConfig>,
@@ -317,6 +323,8 @@ impl Default for Config {
             compat_hiredis: None,
             grpc: default_grpc(),
             http_max_request_size: Some(DEFAULT_HTTP_MAX_REQUEST_SIZE),
+            http_request_timeout_sec: Some(DEFAULT_HTTP_REQUEST_TIMEOUT_SECS),
+            http_header_read_timeout_sec: Some(DEFAULT_HTTP_HEADER_READ_TIMEOUT_SECS),
             cors: None,
             default_root: None,
             verbosity: Some(DEFAULT_VERBOSITY),
@@ -377,6 +385,8 @@ const DEFAULT_CONFIG_KEY_ORDER: &[&str] = &[
     "websockets",
     "default_root",
     "http_max_request_size",
+    "http_request_timeout_sec",
+    "http_header_read_timeout_sec",
     "cors",
     "verbosity",
     "ssl",

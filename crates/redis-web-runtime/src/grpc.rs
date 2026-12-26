@@ -218,7 +218,7 @@ pub async fn serve_with_listener(
         gateway = gateway.max_encoding_message_size(limit);
     }
 
-    let mut builder = tonic::transport::Server::builder();
+    let mut builder = tonic::transport::Server::builder().layer(GrpcDecodeLimitStatusLayer);
 
     let local_addr = listener.local_addr()?;
     info!("Binding gRPC listener to {}", local_addr);
@@ -270,6 +270,72 @@ pub async fn serve_with_listener(
     }
 
     Ok(())
+}
+
+/// Maps tonic's oversized inbound message error (OutOfRange) to the gRPC
+/// `RESOURCE_EXHAUSTED` status required for configured message limits.
+#[derive(Clone)]
+struct GrpcDecodeLimitStatusLayer;
+
+impl<S> tower::Layer<S> for GrpcDecodeLimitStatusLayer {
+    type Service = GrpcDecodeLimitStatusService<S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        GrpcDecodeLimitStatusService { inner }
+    }
+}
+
+#[derive(Clone)]
+struct GrpcDecodeLimitStatusService<S> {
+    inner: S,
+}
+
+impl<S, Body, RespBody> tower::Service<axum::http::Request<Body>>
+    for GrpcDecodeLimitStatusService<S>
+where
+    S: tower::Service<axum::http::Request<Body>, Response = axum::http::Response<RespBody>>,
+    S::Future: Send + 'static,
+{
+    type Response = axum::http::Response<RespBody>;
+    type Error = S::Error;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: axum::http::Request<Body>) -> Self::Future {
+        let future = self.inner.call(request);
+        Box::pin(async move {
+            let mut response = future.await?;
+            let is_decode_limit = response
+                .headers()
+                .get("grpc-status")
+                .and_then(|value| value.to_str().ok())
+                == Some("11")
+                && response
+                    .headers()
+                    .get("grpc-message")
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|message| {
+                        let message = message.to_ascii_lowercase();
+                        message.contains("decoded")
+                            && message.contains("length")
+                            && message.contains("large")
+                    });
+            if is_decode_limit {
+                response
+                    .headers_mut()
+                    .insert("grpc-status", axum::http::HeaderValue::from_static("8"));
+            }
+            Ok(response)
+        })
+    }
 }
 
 fn authorize(state: &AppState, auth: &AuthContext, command: &str) -> Result<(), Status> {

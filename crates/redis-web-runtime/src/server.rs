@@ -3,20 +3,28 @@ use crate::handler::{self, AppState};
 use crate::pubsub::{self, PubSubManager};
 use crate::redis::{self, DatabasePoolRegistry};
 use crate::websocket;
-use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{header, HeaderValue};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::{
     routing::{delete, get, options, post},
     Router,
 };
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto::Builder as ConnectionBuilder;
+use hyper_util::service::TowerToHyperService;
 use redis_web_core::acl;
-use redis_web_core::config::{Config, TransportMode, DEFAULT_HTTP_MAX_REQUEST_SIZE};
+use redis_web_core::config::{
+    Config, TransportMode, DEFAULT_HTTP_HEADER_READ_TIMEOUT_SECS, DEFAULT_HTTP_MAX_REQUEST_SIZE,
+    DEFAULT_HTTP_REQUEST_TIMEOUT_SECS,
+};
 use redis_web_core::interfaces::{CommandExecutor, RequestParser};
 use redis_web_core::request::WebdisRequestParser;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
+use tower_http::timeout::TimeoutLayer;
 use tracing::{error, info};
 
 /// Injectable dependencies for embedding Webdis with custom parser/executor implementations.
@@ -59,6 +67,9 @@ pub fn build_runtime_with_dependencies(
     compat_hiredis: Option<Arc<crate::compat::CompatSessionManager>>,
 ) -> Result<RuntimeComponents, ServerBuildError> {
     let acl = acl::Acl::new(config.acl.clone()).map_err(ServerBuildError::Acl)?;
+    let max_request_size = config
+        .http_max_request_size
+        .unwrap_or(DEFAULT_HTTP_MAX_REQUEST_SIZE);
     let app_state = Arc::new(AppState {
         redis_pools,
         default_database: config.database,
@@ -68,6 +79,7 @@ pub fn build_runtime_with_dependencies(
         pubsub: pubsub_manager,
         compat_hiredis: compat_hiredis.clone(),
         cors: config.cors.clone().unwrap_or_default(),
+        max_request_size,
     });
 
     Ok(RuntimeComponents {
@@ -132,10 +144,20 @@ pub fn build_router_from_components(config: &Config, components: RuntimeComponen
         .map(|cors| cors.allowed_origins.clone())
         .unwrap_or_default();
 
+    let request_timeout = Duration::from_secs(
+        config
+            .http_request_timeout_sec
+            .unwrap_or(DEFAULT_HTTP_REQUEST_TIMEOUT_SECS),
+    );
+
     app.layer(DefaultBodyLimit::max(
         config
             .http_max_request_size
             .unwrap_or(DEFAULT_HTTP_MAX_REQUEST_SIZE),
+    ))
+    .layer(TimeoutLayer::with_status_code(
+        StatusCode::REQUEST_TIMEOUT,
+        request_timeout,
     ))
     .layer(middleware::from_fn_with_state(
         Arc::new(cors_allowed_origins),
@@ -237,11 +259,58 @@ pub async fn serve(config: &Config, app: Router) -> Result<(), std::io::Error> {
     info!("Binding HTTP listener to {}", addr);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     info!("HTTP listener bound to {}", addr);
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
+    serve_with_listener(config, app, listener).await
+}
+
+/// Serves a pre-built Axum router on an already-bound TCP listener with
+/// request-header and response timeouts enforced.
+pub async fn serve_with_listener(
+    config: &Config,
+    app: Router,
+    listener: tokio::net::TcpListener,
+) -> Result<(), std::io::Error> {
+    let header_read_timeout = Duration::from_secs(
+        config
+            .http_header_read_timeout_sec
+            .unwrap_or(DEFAULT_HTTP_HEADER_READ_TIMEOUT_SECS),
+    );
+
+    loop {
+        let (stream, remote_addr) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::ConnectionRefused
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+
+        let io = TokioIo::new(stream);
+        let service = app.clone().layer(Extension(ConnectInfo(remote_addr)));
+        let hyper_service = TowerToHyperService::new(service);
+
+        tokio::spawn(async move {
+            let mut builder = ConnectionBuilder::new(TokioExecutor::new());
+            builder
+                .http1()
+                .timer(TokioTimer::new())
+                .header_read_timeout(header_read_timeout);
+            builder.http2().enable_connect_protocol();
+
+            if let Err(err) = builder
+                .serve_connection_with_upgrades(io, hyper_service)
+                .await
+            {
+                tracing::debug!("HTTP connection error: {err}");
+            }
+        });
+    }
 }
 
 #[derive(Debug)]

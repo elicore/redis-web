@@ -69,6 +69,8 @@ pub struct AppState {
     pub compat_hiredis: Option<Arc<crate::compat::CompatSessionManager>>,
     /// CORS policy used for cross-origin CSRF decisions.
     pub cors: CorsConfig,
+    /// Resolved maximum request/payload size in bytes.
+    pub max_request_size: usize,
 }
 
 use axum::body::Bytes;

@@ -126,7 +126,7 @@ services for `redis-web-grpc`.
     "port": 7379,
     "enable_health_service": true,
     "enable_reflection": false,
-    "max_decoding_message_size": 134217728
+    "max_decoding_message_size": 16777216
   }
 }
 ```
@@ -153,8 +153,8 @@ Attribute reference:
   tools such as `grpcurl`, IDE plugins, or schema explorers. Keep it disabled
   unless you actively need service discovery.
 - `max_decoding_message_size`
-  Default: inherit `http_max_request_size`, then fall back to `134217728`
-  bytes (128 MiB)
+  Default: inherit `http_max_request_size`, then fall back to `16777216`
+  bytes (16 MiB)
   Caps the size of inbound gRPC messages. Raise this when clients send large
   binary arguments or large command batches through `ExecuteStream`.
 - `max_encoding_message_size`
@@ -171,6 +171,28 @@ Practical guidance:
   require `max_encoding_message_size`.
 - In gRPC mode, `http_host`, `http_port`, `websockets`, `default_root`, and
   `compat_hiredis` stay in the config for compatibility but are not used.
+
+## HTTP Resource Limits and Timeouts
+
+```json
+{
+  "http_max_request_size": 16777216,
+  "http_request_timeout_sec": 30,
+  "http_header_read_timeout_sec": 10
+}
+```
+
+- `http_max_request_size` (default `16777216`, 16 MiB): maximum accepted HTTP
+  request body size. It also caps the raw `/.raw` WebSocket command buffer and
+  is inherited by gRPC decoding limits when `max_decoding_message_size` is
+  unset. Requests exceeding the HTTP limit return `413 Payload Too Large`;
+  WebSocket connections exceeding the buffer cap are closed with code `1009`.
+- `http_request_timeout_sec` (default `30`): maximum time to produce a response
+  before returning `408 Request Timeout`. This prevents slow/trickled request
+  bodies from holding handler resources indefinitely.
+- `http_header_read_timeout_sec` (default `10`): maximum time allowed to read
+  complete HTTP request headers; slow header senders have their connection
+  closed.
 
 ## HTTP Security and CORS
 
@@ -384,7 +406,9 @@ Developer workflow:
   "pool_size_per_thread": 10,
   "database": 0,
   "websockets": false,
-  "http_max_request_size": 134217728,
+  "http_max_request_size": 16777216,
+  "http_request_timeout_sec": 30,
+  "http_header_read_timeout_sec": 10,
   "verbosity": 4,
   "acl": [
     {

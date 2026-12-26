@@ -119,9 +119,21 @@
     },
     "http_max_request_size": {
       "type": "integer",
-      "description": "Maximum accepted HTTP request size in bytes.",
+      "description": "Maximum accepted HTTP request size in bytes. Also caps the raw WebSocket frame buffer and is the fallback for gRPC decoding limits.",
       "minimum": 1,
-      "default": 134217728
+      "default": 16777216
+    },
+    "http_request_timeout_sec": {
+      "type": "integer",
+      "description": "Maximum time in seconds for a request to produce a response before returning 408 Request Timeout.",
+      "minimum": 1,
+      "default": 30
+    },
+    "http_header_read_timeout_sec": {
+      "type": "integer",
+      "description": "Maximum time in seconds to read complete HTTP request headers before closing the connection.",
+      "minimum": 1,
+      "default": 10
     },
     "cors": {
       "$ref": "#/$defs/corsConfig"

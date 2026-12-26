@@ -3,9 +3,12 @@ mod support;
 use redis_web_core::config::{CompatHiRedisConfig, CorsConfig};
 use reqwest::Client;
 use std::sync::Arc;
+use std::time::Duration;
 use support::process_harness::parse_jsonp_body;
 use support::router_harness::{functional_config, FunctionalServer};
 use support::stub_executor::ScriptedStubExecutor;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 #[tokio::test]
 async fn test_options_headers_contract() {
@@ -40,6 +43,54 @@ async fn test_request_body_size_limit() {
         .unwrap();
 
     assert_eq!(resp.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn test_trickled_request_body_times_out() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let mut cfg = functional_config();
+    cfg.http_request_timeout_sec = Some(1);
+    let server = FunctionalServer::spawn(cfg, executor).await;
+
+    let mut stream = TcpStream::connect(server.addr).await.unwrap();
+    stream
+        .write_all(b"POST /SET/slow HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1000\r\n\r\nx")
+        .await
+        .unwrap();
+
+    let mut buf = vec![0u8; 1024];
+    let n = tokio::time::timeout(Duration::from_secs(4), stream.read(&mut buf))
+        .await
+        .expect("server did not respond to trickled request")
+        .unwrap_or(0);
+    let response = String::from_utf8_lossy(&buf[..n]);
+    assert!(
+        response.starts_with("HTTP/1.1 408"),
+        "expected 408 Request Timeout, got: {response:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_header_read_timeout_closes_slow_client() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let mut cfg = functional_config();
+    cfg.http_header_read_timeout_sec = Some(1);
+    let server = FunctionalServer::spawn(cfg, executor).await;
+
+    let mut stream = TcpStream::connect(server.addr).await.unwrap();
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n")
+        .await
+        .unwrap();
+
+    let mut buf = vec![0u8; 1024];
+    let result = tokio::time::timeout(Duration::from_secs(4), stream.read(&mut buf))
+        .await
+        .expect("server did not close connection after header read timeout");
+    assert!(
+        matches!(result, Ok(0) | Err(_)),
+        "expected closed connection, got: {result:?}"
+    );
 }
 
 #[tokio::test]

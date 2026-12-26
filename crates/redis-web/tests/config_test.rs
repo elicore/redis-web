@@ -12,8 +12,9 @@ use std::io::Write;
 use std::sync::Mutex;
 
 use redis_web_core::config::{
-    Config, TransportMode, DEFAULT_HTTP_MAX_REQUEST_SIZE, DEFAULT_HTTP_THREADS,
-    DEFAULT_POOL_SIZE_PER_THREAD, DEFAULT_VERBOSITY,
+    Config, TransportMode, DEFAULT_HTTP_HEADER_READ_TIMEOUT_SECS, DEFAULT_HTTP_MAX_REQUEST_SIZE,
+    DEFAULT_HTTP_REQUEST_TIMEOUT_SECS, DEFAULT_HTTP_THREADS, DEFAULT_POOL_SIZE_PER_THREAD,
+    DEFAULT_VERBOSITY,
 };
 use redis_web_runtime::redis;
 use serde_json::json;
@@ -122,6 +123,30 @@ fn test_config_from_value() {
     assert_eq!(config.database, 1);
     // Defaults applied for missing fields
     assert_eq!(config.http_host, "0.0.0.0");
+}
+
+/// Regression test for GH #57: the default HTTP request limit must stay in the
+/// safe 1–16 MiB range, and timeout defaults must be present on `Config::default()`.
+#[test]
+fn test_default_http_limits_are_safe() {
+    let config = Config::default();
+    assert_eq!(
+        config.http_max_request_size,
+        Some(DEFAULT_HTTP_MAX_REQUEST_SIZE)
+    );
+    assert_eq!(DEFAULT_HTTP_MAX_REQUEST_SIZE, 16 * 1024 * 1024);
+    assert!(
+        (1024 * 1024..=16 * 1024 * 1024).contains(&DEFAULT_HTTP_MAX_REQUEST_SIZE),
+        "default body limit must stay within 1–16 MiB"
+    );
+    assert_eq!(
+        config.http_request_timeout_sec,
+        Some(DEFAULT_HTTP_REQUEST_TIMEOUT_SECS)
+    );
+    assert_eq!(
+        config.http_header_read_timeout_sec,
+        Some(DEFAULT_HTTP_HEADER_READ_TIMEOUT_SECS)
+    );
 }
 
 /// Ensures the generated default configuration document contains the expected

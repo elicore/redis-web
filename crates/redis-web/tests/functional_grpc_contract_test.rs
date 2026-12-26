@@ -13,6 +13,29 @@ use tonic::metadata::MetadataValue;
 use tonic::{Code, Request};
 
 #[tokio::test]
+async fn test_grpc_message_over_configured_limit_is_resource_exhausted() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let mut cfg = functional_config();
+    cfg.transport_mode = TransportMode::Grpc;
+    cfg.grpc.max_decoding_message_size = Some(1024);
+
+    let server = GrpcFunctionalServer::spawn(cfg, executor).await;
+    let mut client = RedisGatewayClient::connect(format!("http://{}", server.addr))
+        .await
+        .unwrap();
+
+    let error = client
+        .execute(proto::CommandRequest {
+            command: "SET".to_string(),
+            database: None,
+            args: vec![vec![b'x'; 4096]],
+        })
+        .await
+        .expect_err("message over gRPC limit should be rejected");
+    assert_eq!(error.code(), Code::ResourceExhausted);
+}
+
+#[tokio::test]
 async fn test_grpc_execute_and_binary_args() {
     let executor = Arc::new(ScriptedStubExecutor::new());
     let mut cfg = functional_config();

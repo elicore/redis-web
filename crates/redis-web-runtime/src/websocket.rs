@@ -2,7 +2,7 @@ use crate::handler::redis_value_to_json;
 use crate::handler::AppState;
 use axum::{
     extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         ConnectInfo, State,
     },
     http::{header, HeaderMap},
@@ -157,6 +157,7 @@ pub async fn ws_handler_raw(
 async fn handle_socket_raw(socket: WebSocket, state: Arc<AppState>, auth: AuthContext) {
     let (mut sender, mut receiver) = socket.split();
     let mut buffer = Vec::new();
+    let max_buffer_size = state.max_request_size;
 
     while let Some(msg) = receiver.next().await {
         let msg = match msg {
@@ -166,8 +167,20 @@ async fn handle_socket_raw(socket: WebSocket, state: Arc<AppState>, auth: AuthCo
 
         // Handle different message types
         match msg {
-            Message::Binary(data) => buffer.extend_from_slice(&data),
-            Message::Text(text) => buffer.extend_from_slice(text.as_bytes()),
+            Message::Binary(data) => {
+                if buffer.len().saturating_add(data.len()) > max_buffer_size {
+                    close_oversized(&mut sender).await;
+                    return;
+                }
+                buffer.extend_from_slice(&data);
+            }
+            Message::Text(text) => {
+                if buffer.len().saturating_add(text.len()) > max_buffer_size {
+                    close_oversized(&mut sender).await;
+                    return;
+                }
+                buffer.extend_from_slice(text.as_bytes());
+            }
             Message::Close(_) => return,
             Message::Ping(p) => {
                 if sender.send(Message::Pong(p)).await.is_err() {
@@ -258,4 +271,13 @@ async fn handle_socket_raw(socket: WebSocket, state: Arc<AppState>, auth: AuthCo
             }
         }
     }
+}
+
+async fn close_oversized(sender: &mut futures::stream::SplitSink<WebSocket, Message>) {
+    let _ = sender
+        .send(Message::Close(Some(CloseFrame {
+            code: 1009,
+            reason: "message too big".into(),
+        })))
+        .await;
 }

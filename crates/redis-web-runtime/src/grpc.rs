@@ -154,7 +154,19 @@ impl proto::redis_gateway_server::RedisGateway for RedisGatewayService {
             .map_err(pipeline_error_to_status)?;
 
         let channel = inner.channel;
-        let mut rx = self.state.pubsub.subscribe(channel.clone()).await;
+        let mut rx =
+            self.state
+                .pubsub
+                .subscribe(channel.clone())
+                .await
+                .map_err(|error| match error {
+                    crate::pubsub::SubscribeError::ChannelLimitReached { .. } => {
+                        Status::resource_exhausted(error.to_string())
+                    }
+                    crate::pubsub::SubscribeError::Unavailable => {
+                        Status::unavailable(error.to_string())
+                    }
+                })?;
 
         let stream = async_stream::stream! {
             loop {

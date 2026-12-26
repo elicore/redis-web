@@ -87,7 +87,19 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, auth: AuthContex
                         continue;
                     }
                     let channel = String::from_utf8_lossy(&command.args[0]).into_owned();
-                    let mut pubsub_rx = state.pubsub.subscribe(channel).await;
+                    let mut pubsub_rx = match state.pubsub.subscribe(channel).await {
+                        Ok(rx) => rx,
+                        Err(error) => {
+                            let _ = tx
+                                .send(Message::Text(
+                                    serde_json::json!({"error": error.to_string()})
+                                        .to_string()
+                                        .into(),
+                                ))
+                                .await;
+                            continue;
+                        }
+                    };
                     let tx_clone = tx.clone();
 
                     // Spawn a task to forward Pub/Sub messages to the websocket

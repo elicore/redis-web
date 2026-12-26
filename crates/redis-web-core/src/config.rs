@@ -2,6 +2,13 @@ use config::{Config as ConfigLoader, ConfigError, File, FileFormat};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::fmt;
+
+const REDACTED: &str = "<redacted>";
+
+fn redact_opt(value: &Option<String>) -> Option<&'static str> {
+    value.as_ref().map(|_| REDACTED)
+}
 
 pub const DEFAULT_HTTP_THREADS: usize = 4;
 pub const DEFAULT_POOL_SIZE_PER_THREAD: usize = 10;
@@ -101,7 +108,7 @@ impl Default for GrpcConfig {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 pub struct SslConfig {
     pub enabled: bool,
     pub ca_cert_bundle: String,
@@ -109,6 +116,19 @@ pub struct SslConfig {
     pub client_cert: String,
     pub client_key: String,
     pub redis_sni: Option<String>,
+}
+
+impl fmt::Debug for SslConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SslConfig")
+            .field("enabled", &self.enabled)
+            .field("ca_cert_bundle", &self.ca_cert_bundle)
+            .field("path_to_certs", &self.path_to_certs)
+            .field("client_cert", &self.client_cert)
+            .field("client_key", &REDACTED)
+            .field("redis_sni", &self.redis_sni)
+            .finish()
+    }
 }
 
 /// Cross-origin resource sharing policy.
@@ -119,7 +139,7 @@ pub struct CorsConfig {
     pub allowed_origins: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 pub struct AclConfig {
     pub disabled: Option<Vec<String>>,
     pub enabled: Option<Vec<String>>,
@@ -127,11 +147,31 @@ pub struct AclConfig {
     pub ip: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+impl fmt::Debug for AclConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AclConfig")
+            .field("disabled", &self.disabled)
+            .field("enabled", &self.enabled)
+            .field("http_basic_auth", &redact_opt(&self.http_basic_auth))
+            .field("ip", &self.ip)
+            .finish()
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(untagged)]
 pub enum RedisAuthConfig {
     Legacy(String),
     ACL(Vec<String>),
+}
+
+impl fmt::Debug for RedisAuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Legacy(_) => f.debug_tuple("Legacy").field(&REDACTED).finish(),
+            Self::ACL(_) => f.debug_tuple("ACL").field(&REDACTED).finish(),
+        }
+    }
 }
 
 /// Legacy Hiredis options kept for compatibility with the original Webdis.
@@ -529,5 +569,71 @@ fn expand_env_vars_in_json(value: &mut Value, path: JsonPath) -> Result<(), Conf
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_config() -> Config {
+        Config::from_value(json!({
+            "redis_host": "redis.internal",
+            "redis_port": 6380,
+            "http_host": "127.0.0.1",
+            "http_port": 8080,
+            "redis_auth": "super-secret-redis-password",
+            "acl": [{
+                "enabled": ["*"],
+                "http_basic_auth": "admin:super-secret-basic-auth",
+                "ip": "127.0.0.1"
+            }],
+            "ssl": {
+                "enabled": true,
+                "ca_cert_bundle": "/etc/redis-web/ca.pem",
+                "client_cert": "/etc/redis-web/client.pem",
+                "client_key": "/etc/redis-web/private-client.key"
+            }
+        }))
+        .expect("sample config should parse")
+    }
+
+    #[test]
+    fn debug_redacts_redis_auth_and_acl_credentials() {
+        let config = sample_config();
+        let debug = format!("{config:?}");
+
+        assert!(!debug.contains("super-secret-redis-password"));
+        assert!(!debug.contains("super-secret-basic-auth"));
+        assert!(!debug.contains("/etc/redis-web/private-client.key"));
+        assert!(debug.contains(REDACTED));
+    }
+
+    #[test]
+    fn debug_redacts_acl_style_redis_auth() {
+        let config = Config::from_value(json!({
+            "redis_auth": ["acl-user", "super-secret-acl-password"]
+        }))
+        .expect("config should parse");
+        let debug = format!("{config:?}");
+
+        assert!(!debug.contains("acl-user"));
+        assert!(!debug.contains("super-secret-acl-password"));
+        assert!(debug.contains("ACL"));
+    }
+
+    #[test]
+    fn debug_keeps_non_secret_config_fields() {
+        let config = sample_config();
+        let debug = format!("{config:?}");
+
+        assert!(debug.contains("redis.internal"));
+        assert!(debug.contains("6380"));
+        assert!(debug.contains("127.0.0.1"));
+        assert!(debug.contains("8080"));
+        assert!(debug.contains("/etc/redis-web/client.pem"));
+        assert!(debug.contains("/etc/redis-web/ca.pem"));
+        assert!(debug.contains("enabled"));
     }
 }

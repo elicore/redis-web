@@ -6,6 +6,11 @@
 use redis::Value;
 use std::io::{BufRead, Cursor, Read};
 
+/// Maximum number of arguments accepted in a single RESP command.
+const MAX_ARRAY_LEN: usize = 1024;
+/// Maximum accepted length of a single RESP bulk string.
+const MAX_BULK_LEN: usize = 128 * 1024 * 1024;
+
 /// Errors that can occur during RESP parsing.
 #[derive(Debug)]
 pub enum RespError {
@@ -69,7 +74,11 @@ pub fn parse_command(buffer: &[u8]) -> Result<Option<(Vec<Vec<u8>>, usize)>, Res
         .trim()
         .parse()
         .map_err(|_| RespError::InvalidFormat)?;
-    let mut args = Vec::with_capacity(count);
+    if count > MAX_ARRAY_LEN {
+        return Err(RespError::InvalidFormat);
+    }
+    // Do not preallocate from the untrusted argument count.
+    let mut args = Vec::new();
 
     // Parse each Bulk String argument
     for _ in 0..count {
@@ -85,6 +94,17 @@ pub fn parse_command(buffer: &[u8]) -> Result<Option<(Vec<Vec<u8>>, usize)>, Res
             .trim()
             .parse()
             .map_err(|_| RespError::InvalidFormat)?;
+        if len > MAX_BULK_LEN {
+            return Err(RespError::InvalidFormat);
+        }
+
+        // Only allocate once the complete payload is present in the buffer, so
+        // the allocation is bounded by bytes actually received.
+        let needed = len.checked_add(2).ok_or(RespError::InvalidFormat)?;
+        let remaining = buffer.len().saturating_sub(cursor.position() as usize);
+        if remaining < needed {
+            return Ok(None); // Incomplete bulk string
+        }
 
         // Read the actual data
         let mut arg = vec![0u8; len];
@@ -137,6 +157,39 @@ mod tests {
     #[test]
     fn test_parse_incomplete() {
         let input = b"*2\r\n$3\r\nGET\r\n";
+        assert!(parse_command(input).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_parse_rejects_huge_bulk_length() {
+        let input = b"*1\r\n$9999999999\r\n";
+        assert!(matches!(
+            parse_command(input),
+            Err(RespError::InvalidFormat)
+        ));
+    }
+
+    #[test]
+    fn test_parse_rejects_u64_max_bulk_length() {
+        let input = b"*1\r\n$18446744073709551615\r\n";
+        assert!(matches!(
+            parse_command(input),
+            Err(RespError::InvalidFormat)
+        ));
+    }
+
+    #[test]
+    fn test_parse_rejects_huge_array_count() {
+        let input = b"*999999999\r\n";
+        assert!(matches!(
+            parse_command(input),
+            Err(RespError::InvalidFormat)
+        ));
+    }
+
+    #[test]
+    fn test_parse_incomplete_bulk_within_limit_does_not_allocate() {
+        let input = b"*1\r\n$1000000\r\nshort";
         assert!(parse_command(input).unwrap().is_none());
     }
 }

@@ -193,6 +193,41 @@ async fn test_compat_session_command_roundtrip() {
 }
 
 #[tokio::test]
+async fn test_compat_raw_rejects_oversized_resp_length_and_stays_alive() {
+    let server = spawn_server_with_compat_config(compat_enabled_config()).await;
+    let client = Client::new();
+
+    let body = create_compat_session(&client, server.port).await;
+    let compat_id = body["id"].as_str().expect("id missing").to_string();
+
+    let malformed = client
+        .post(format!(
+            "http://127.0.0.1:{}/__compat/cmd/{}.raw",
+            server.port, compat_id
+        ))
+        .body(b"*1\r\n$9999999999\r\n".to_vec())
+        .send()
+        .await
+        .expect("malformed raw request failed");
+    assert_eq!(malformed.status(), reqwest::StatusCode::BAD_REQUEST);
+    let malformed_body = malformed.bytes().await.expect("malformed body read failed");
+    assert_eq!(malformed_body.as_ref(), b"-ERR Invalid RESP command\r\n");
+
+    let alive = client
+        .post(format!(
+            "http://127.0.0.1:{}/__compat/cmd/{}.raw",
+            server.port, compat_id
+        ))
+        .body(resp_command(&["ECHO", "ok"]))
+        .send()
+        .await
+        .expect("follow-up raw request failed");
+    assert_eq!(alive.status(), reqwest::StatusCode::OK);
+    let alive_body = alive.bytes().await.expect("follow-up body read failed");
+    assert_eq!(alive_body.as_ref(), b"$2\r\nok\r\n");
+}
+
+#[tokio::test]
 async fn test_compat_session_prefix_normalized_mount_path() {
     let server = spawn_server_with_compat_config(json!({
         "redis_host": "127.0.0.1",

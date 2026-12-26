@@ -58,3 +58,27 @@ async fn test_websocket_raw_streaming_and_error() {
     let msg = ws_stream.next().await.unwrap().unwrap();
     assert!(msg.into_data().starts_with(b"-ERR"));
 }
+
+#[tokio::test]
+async fn test_websocket_raw_rejects_oversized_resp_length_and_stays_alive() {
+    let server = TestServer::new().await;
+    let url = format!("ws://127.0.0.1:{}/.raw", server.port);
+    let (mut ws_stream, _) = connect_async(url).await.unwrap();
+
+    ws_stream
+        .send(Message::Binary(b"*1\r\n$9999999999\r\n".to_vec().into()))
+        .await
+        .unwrap();
+
+    let msg = ws_stream.next().await.unwrap().unwrap();
+    assert!(msg.into_data().starts_with(b"-ERR"));
+
+    ws_stream
+        .send(Message::Binary(
+            b"*2\r\n$4\r\nECHO\r\n$2\r\nok\r\n".to_vec().into(),
+        ))
+        .await
+        .unwrap();
+    let msg = ws_stream.next().await.unwrap().unwrap();
+    assert_eq!(&msg.into_data()[..], b"$2\r\nok\r\n");
+}

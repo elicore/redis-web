@@ -1,5 +1,5 @@
 # Base stage with cargo-chef installed
-FROM rust:alpine3.20 AS chef
+FROM rust:alpine3.20@sha256:6b1a8a05a7d4863f87c383ceb645bf038c5dba41e5a43fb7c7cc4a252b313a35 AS chef
 RUN apk add --no-cache musl-dev openssl-dev openssl-libs-static pkgconfig make gcc
 RUN cargo install cargo-chef
 WORKDIR /app
@@ -24,7 +24,7 @@ RUN sed -i 's/"daemonize": true/"daemonize": false/' redis-web.prod.json && \
     sed -i 's#"logfile": ".*"#"logfile": null#' redis-web.prod.json
 
 # Runtime stage
-FROM alpine:3.20
+FROM alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
 
 # Install runtime dependencies
 # libssl3/libgcc: Required for binary execution (dynamic linking)

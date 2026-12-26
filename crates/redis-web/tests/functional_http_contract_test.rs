@@ -1,6 +1,6 @@
 mod support;
 
-use redis_web_core::config::CorsConfig;
+use redis_web_core::config::{CompatHiRedisConfig, CorsConfig};
 use reqwest::Client;
 use std::sync::Arc;
 use support::process_harness::parse_jsonp_body;
@@ -313,4 +313,223 @@ async fn test_configured_cors_allows_selected_origin() {
         .headers()
         .get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)
         .is_none());
+}
+
+#[tokio::test]
+async fn test_sec_fetch_site_blocks_cross_origin_and_same_site_state_changes() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let server = FunctionalServer::spawn(functional_config(), executor.clone()).await;
+    let client = Client::new();
+
+    for site in ["cross-site", "same-site", "cross-origin"] {
+        let resp = client
+            .get(format!("http://{}/FLUSHALL", server.addr))
+            .header("Sec-Fetch-Site", site)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN, "{site}");
+    }
+    assert!(executor.seen_requests().await.is_empty());
+
+    let resp = client
+        .get(format!("http://{}/FLUSHALL", server.addr))
+        .header("Sec-Fetch-Site", "same-origin")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_post_state_changing_path_blocked_cross_origin() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let server = FunctionalServer::spawn(functional_config(), executor.clone()).await;
+    let client = Client::new();
+
+    let resp = client
+        .post(format!("http://{}/SET/k", server.addr))
+        .header("Origin", "https://evil.example")
+        .body("v")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(executor.seen_requests().await.is_empty());
+
+    let resp = client
+        .post(format!("http://{}/SET/k", server.addr))
+        .header("Sec-Fetch-Site", "same-site")
+        .body("v")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(executor.seen_requests().await.is_empty());
+
+    let resp = client
+        .post(format!("http://{}/SET/k", server.addr))
+        .header("Origin", "https://evil.example")
+        .header("X-Requested-With", "redis-web")
+        .body("v")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(executor.seen_requests().await.len(), 1);
+}
+
+#[tokio::test]
+async fn test_wildcard_cors_blocks_cross_origin_state_changes_even_with_header() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let mut cfg = functional_config();
+    cfg.cors = Some(CorsConfig {
+        allowed_origins: vec!["*".to_string()],
+    });
+    let server = FunctionalServer::spawn(cfg, executor.clone()).await;
+    let client = Client::new();
+
+    let resp = client
+        .get(format!("http://{}/FLUSHALL", server.addr))
+        .header("Origin", "https://evil.example")
+        .header("X-Requested-With", "redis-web")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(executor.seen_requests().await.is_empty());
+
+    let resp = client
+        .get(format!("http://{}/GET/k", server.addr))
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("*")
+    );
+}
+
+#[tokio::test]
+async fn test_compat_state_changing_routes_reject_cross_origin() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let mut cfg = functional_config();
+    cfg.compat_hiredis = Some(CompatHiRedisConfig {
+        enabled: true,
+        path_prefix: "/__compat".to_string(),
+        session_ttl_sec: 300,
+        max_sessions: 1024,
+        max_pipeline_commands: 256,
+        max_session_creates_per_minute: 60,
+    });
+    let server = FunctionalServer::spawn(cfg, executor).await;
+    let client = Client::new();
+
+    let create = client
+        .post(format!("http://{}/__compat/session", server.addr))
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let delete = client
+        .delete(format!("http://{}/__compat/session/missing", server.addr))
+        .header("Sec-Fetch-Site", "same-site")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delete.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let cmd = client
+        .post(format!("http://{}/__compat/cmd/missing.raw", server.addr))
+        .header("Origin", "https://evil.example")
+        .body("*1\r\n$4\r\nPING\r\n")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cmd.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let create_with_header = client
+        .post(format!("http://{}/__compat/session", server.addr))
+        .header("Origin", "https://evil.example")
+        .header("X-Requested-With", "redis-web")
+        .send()
+        .await
+        .unwrap();
+    assert!(matches!(
+        create_with_header.status(),
+        reqwest::StatusCode::CREATED | reqwest::StatusCode::SERVICE_UNAVAILABLE
+    ));
+}
+
+#[tokio::test]
+async fn test_cors_middleware_sets_vary_origin_when_active() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let mut cfg = functional_config();
+    cfg.cors = Some(CorsConfig {
+        allowed_origins: vec!["https://app.example".to_string()],
+    });
+    let server = FunctionalServer::spawn(cfg, executor).await;
+    let client = Client::new();
+
+    for origin in [
+        Some("https://app.example"),
+        Some("https://evil.example"),
+        None,
+    ] {
+        let mut req = client.get(format!("http://{}/GET/k", server.addr));
+        if let Some(origin) = origin {
+            req = req.header("Origin", origin);
+        }
+        let resp = req.send().await.unwrap();
+        let vary = resp
+            .headers()
+            .get(reqwest::header::VARY)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            vary.split(',')
+                .any(|v| v.trim().eq_ignore_ascii_case("origin")),
+            "expected Vary: Origin for origin={origin:?}, got {vary:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_expanded_read_only_allowlist_stays_accessible_cross_origin() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let server = FunctionalServer::spawn(functional_config(), executor.clone()).await;
+    let client = Client::new();
+
+    for command in [
+        "SINTER",
+        "SUNION",
+        "SDIFF",
+        "SINTERCARD",
+        "ZDIFF",
+        "ZINTER",
+        "ZUNION",
+        "OBJECT",
+        "MEMORY",
+        "PUBSUB",
+        "XINFO",
+        "TOUCH",
+        "ROLE",
+        "CLIENT",
+        "SLOWLOG",
+        "LATENCY",
+    ] {
+        let resp = client
+            .get(format!("http://{}/{}", server.addr, command))
+            .header("Origin", "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK, "{command}");
+    }
 }

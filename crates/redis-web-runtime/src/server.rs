@@ -67,6 +67,7 @@ pub fn build_runtime_with_dependencies(
         acl,
         pubsub: pubsub_manager,
         compat_hiredis: compat_hiredis.clone(),
+        cors: config.cors.clone().unwrap_or_default(),
     });
 
     Ok(RuntimeComponents {
@@ -163,6 +164,10 @@ async fn security_headers_middleware(
         HeaderValue::from_static("nosniff"),
     );
 
+    if !allowed_origins.is_empty() {
+        headers.append(header::VARY, HeaderValue::from_static("Origin"));
+    }
+
     if let Some(origin) = origin {
         if allowed_origins.iter().any(|allowed| allowed == "*") {
             headers.insert(
@@ -172,7 +177,6 @@ async fn security_headers_middleware(
         } else if allowed_origins.iter().any(|allowed| allowed == &origin) {
             if let Ok(value) = HeaderValue::from_str(&origin) {
                 headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
-                headers.append(header::VARY, HeaderValue::from_static("Origin"));
             }
         }
     }

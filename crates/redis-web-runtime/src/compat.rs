@@ -1,4 +1,4 @@
-use crate::handler::AppState;
+use crate::handler::{cross_origin_request_rejected, AppState};
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, State};
@@ -529,6 +529,10 @@ pub async fn create_session(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
+    if csrf_rejected(&state, &headers) {
+        return cross_origin_forbidden_response();
+    }
+
     let Some(manager) = state.compat_hiredis.clone() else {
         return with_cors((StatusCode::NOT_FOUND, Body::from("compat disabled")).into_response());
     };
@@ -587,6 +591,10 @@ pub async fn delete_session(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
+    if csrf_rejected(&state, &headers) {
+        return cross_origin_forbidden_response();
+    }
+
     let Some(manager) = state.compat_hiredis.clone() else {
         return with_cors((StatusCode::NOT_FOUND, Body::from("compat disabled")).into_response());
     };
@@ -609,6 +617,10 @@ pub async fn command_raw(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if csrf_rejected(&state, &headers) {
+        return cross_origin_forbidden_response();
+    }
+
     let Some(manager) = state.compat_hiredis.clone() else {
         return with_cors((StatusCode::NOT_FOUND, Body::from("compat disabled")).into_response());
     };
@@ -718,6 +730,10 @@ pub async fn ws_raw(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
+    if csrf_rejected(&state, &headers) {
+        return cross_origin_forbidden_response();
+    }
+
     let Some(manager) = state.compat_hiredis.clone() else {
         return with_cors((StatusCode::NOT_FOUND, Body::from("compat disabled")).into_response());
     };
@@ -863,6 +879,25 @@ fn forbidden_response() -> Response {
         (
             StatusCode::FORBIDDEN,
             axum::Json(json!({"error": "Forbidden"})),
+        )
+            .into_response(),
+    )
+}
+
+fn csrf_rejected(state: &AppState, headers: &HeaderMap) -> bool {
+    let wildcard_cors = state
+        .cors
+        .allowed_origins
+        .iter()
+        .any(|origin| origin == "*");
+    cross_origin_request_rejected(headers, true, wildcard_cors)
+}
+
+fn cross_origin_forbidden_response() -> Response {
+    with_cors(
+        (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"error": "Cross-origin request rejected; include the X-Requested-With header"})),
         )
             .into_response(),
     )

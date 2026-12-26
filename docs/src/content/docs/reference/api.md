@@ -61,6 +61,10 @@ JSONP callbacks (`jsonp=` / `callback=`) must be valid JavaScript identifiers
 or member paths matching `[A-Za-z_$][A-Za-z0-9_$.]*`; invalid callbacks are
 rejected with `400`. All responses include `X-Content-Type-Options: nosniff`.
 
+Cross-origin state-changing requests require the `X-Requested-With` header and
+are rejected when wildcard CORS is configured; see the configuration reference
+for the read-only command allowlist and origin matching rules.
+
 ## Status mapping
 
 - `200` success

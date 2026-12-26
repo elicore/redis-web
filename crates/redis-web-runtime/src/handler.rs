@@ -8,6 +8,7 @@ use axum::{
 };
 use redis::Value as RedisValue;
 use redis_web_core::acl::Acl;
+use redis_web_core::config::CorsConfig;
 use redis_web_core::format::{
     is_valid_jsonp_callback, json_value_response, select_jsonp_callback, OutputFormat,
 };
@@ -66,6 +67,8 @@ pub struct AppState {
     pub pubsub: PubSubManager,
     /// Optional hiredis-compat session manager (mounted under `/__compat/*`).
     pub compat_hiredis: Option<Arc<crate::compat::CompatSessionManager>>,
+    /// CORS policy used for cross-origin CSRF decisions.
+    pub cors: CorsConfig,
 }
 
 use axum::body::Bytes;
@@ -204,11 +207,18 @@ async fn process_request(
     };
 
     // Reject cross-origin state-changing requests unless they carry a non-simple
-    // custom header (which forces a CORS preflight in browsers).
-    if is_cross_origin(&headers)
-        && requires_csrf_protection(is_get_request, parsed.command.command_name.as_str())
-        && !has_csrf_protection_header(&headers)
-    {
+    // custom header (which forces a CORS preflight in browsers). When wildcard
+    // CORS is enabled, reject state changes from any origin unconditionally.
+    let wildcard_cors = state
+        .cors
+        .allowed_origins
+        .iter()
+        .any(|origin| origin == "*");
+    if cross_origin_request_rejected(
+        &headers,
+        requires_csrf_protection(is_get_request, parsed.command.command_name.as_str()),
+        wildcard_cors,
+    ) {
         return json_value_response(
             StatusCode::FORBIDDEN,
             json!({"error": "Cross-origin request rejected; include the X-Requested-With header"}),
@@ -450,33 +460,65 @@ fn request_parse_error_message(error: &RequestParseError) -> String {
 
 const CSRF_PROTECTION_HEADER: &str = "x-requested-with";
 
-fn is_cross_origin(headers: &HeaderMap) -> bool {
-    if headers
-        .get("sec-fetch-site")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|site| site.eq_ignore_ascii_case("cross-site"))
-    {
+pub(crate) fn cross_origin_request_rejected(
+    headers: &HeaderMap,
+    state_may_change: bool,
+    wildcard_cors: bool,
+) -> bool {
+    if !state_may_change || !is_cross_origin(headers) {
+        return false;
+    }
+    if wildcard_cors {
         return true;
     }
+    !has_csrf_protection_header(headers)
+}
 
-    let Some(origin) = headers
-        .get(header::ORIGIN)
+fn is_cross_origin(headers: &HeaderMap) -> bool {
+    if let Some(site) = headers
+        .get("sec-fetch-site")
         .and_then(|value| value.to_str().ok())
-    else {
-        return false;
-    };
+    {
+        if !(site.eq_ignore_ascii_case("same-origin") || site.eq_ignore_ascii_case("none")) {
+            return true;
+        }
+    }
+
     let Some(host) = headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
     else {
-        return true;
+        return headers
+            .get(header::ORIGIN)
+            .or_else(|| headers.get(header::REFERER))
+            .is_some();
     };
-    let origin_authority = origin
+
+    if let Some(origin) = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+    {
+        return !url_authority(origin).eq_ignore_ascii_case(host);
+    }
+
+    if let Some(referer) = headers
+        .get(header::REFERER)
+        .and_then(|value| value.to_str().ok())
+    {
+        return !url_authority(referer).eq_ignore_ascii_case(host);
+    }
+
+    false
+}
+
+fn url_authority(value: &str) -> &str {
+    value
         .split_once("://")
         .map(|(_, authority)| authority)
-        .unwrap_or(origin)
-        .trim_end_matches('/');
-    !origin_authority.eq_ignore_ascii_case(host)
+        .unwrap_or(value)
+        .split('/')
+        .next()
+        .unwrap_or("")
 }
 
 fn has_csrf_protection_header(headers: &HeaderMap) -> bool {
@@ -494,11 +536,12 @@ fn requires_csrf_protection(is_get_request: bool, command_name: &str) -> bool {
     }
 }
 
-fn is_read_only_command(command_name: &str) -> bool {
+pub(crate) fn is_read_only_command(command_name: &str) -> bool {
     matches!(
         command_name.to_ascii_uppercase().as_str(),
         "BITCOUNT"
             | "BITPOS"
+            | "CLIENT"
             | "COMMAND"
             | "DBSIZE"
             | "DUMP"
@@ -525,27 +568,39 @@ fn is_read_only_command(command_name: &str) -> bool {
             | "INFO"
             | "KEYS"
             | "LASTSAVE"
+            | "LATENCY"
             | "LCS"
             | "LINDEX"
             | "LLEN"
             | "LPOS"
             | "LRANGE"
+            | "MEMORY"
             | "MGET"
-            | "PING"
+            | "OBJECT"
             | "PFCOUNT"
+            | "PING"
             | "PTTL"
+            | "PUBSUB"
             | "RANDOMKEY"
+            | "ROLE"
             | "SCAN"
             | "SCARD"
+            | "SDIFF"
+            | "SINTER"
+            | "SINTERCARD"
             | "SISMEMBER"
+            | "SLOWLOG"
             | "SMEMBERS"
             | "SMISMEMBER"
             | "SRANDMEMBER"
             | "SSCAN"
             | "STRLEN"
+            | "SUNION"
             | "TIME"
+            | "TOUCH"
             | "TTL"
             | "TYPE"
+            | "XINFO"
             | "XLEN"
             | "XPENDING"
             | "XRANGE"
@@ -553,6 +608,8 @@ fn is_read_only_command(command_name: &str) -> bool {
             | "XREVRANGE"
             | "ZCARD"
             | "ZCOUNT"
+            | "ZDIFF"
+            | "ZINTER"
             | "ZLEXCOUNT"
             | "ZMSCORE"
             | "ZRANDMEMBER"
@@ -566,6 +623,7 @@ fn is_read_only_command(command_name: &str) -> bool {
             | "ZREVRANK"
             | "ZSCAN"
             | "ZSCORE"
+            | "ZUNION"
     )
 }
 

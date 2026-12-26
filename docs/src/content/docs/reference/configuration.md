@@ -191,12 +191,40 @@ Attribute reference:
 - `allowed_origins` (default `[]`)
   Exact `Origin` values allowed in `Access-Control-Allow-Origin`. An empty list
   disables CORS headers. Using `"*"` is an explicit opt-in to wildcard CORS and
-  is not recommended.
+  is not recommended. Whenever `allowed_origins` is non-empty, responses include
+  `Vary: Origin`.
 
-Cross-origin requests with an `Origin` (or `Sec-Fetch-Site: cross-site`) that
-invoke state-changing commands must also include the custom `X-Requested-With`
-header, which forces a browser CORS preflight; otherwise they are rejected with
-`403`. Read-only commands (`GET`, `INFO`, `HGETALL`, etc.) remain available.
+Cross-origin CSRF protection:
+
+- A request is treated as cross-origin when `Sec-Fetch-Site` is present with any
+  value other than `same-origin`/`none` (so `same-site`, `cross-site`, and
+  `cross-origin` are all rejected), when `Origin` does not match the `Host`
+  header, or when `Origin` is absent and `Referer` does not match `Host`.
+  Comparison is host[:port]-only; TLS-terminating proxies that rewrite `Host`
+  should preserve the original host header.
+- Cross-origin state-changing requests are rejected with `403` unless they
+  include a non-empty `X-Requested-With` header. POST/PUT command requests are
+  always treated as state-changing.
+- GET/HEAD requests are state-changing unless the Redis command is in the
+  read-only allowlist: `BITCOUNT`, `BITPOS`, `CLIENT`, `COMMAND`, `DBSIZE`,
+  `DUMP`, `ECHO`, `EXISTS`, `GEODIST`, `GEOHASH`, `GEOPOS`, `GEORADIUS_RO`,
+  `GEOSEARCH`, `GET`, `GETBIT`, `GETRANGE`, `HGET`, `HGETALL`, `HEXISTS`,
+  `HKEYS`, `HLEN`, `HMGET`, `HRANDFIELD`, `HSCAN`, `HSTRLEN`, `HVALS`, `INFO`,
+  `KEYS`, `LASTSAVE`, `LATENCY`, `LCS`, `LINDEX`, `LLEN`, `LPOS`, `LRANGE`,
+  `MEMORY`, `MGET`, `OBJECT`, `PFCOUNT`, `PING`, `PTTL`, `PUBSUB`, `RANDOMKEY`,
+  `ROLE`, `SCAN`, `SCARD`, `SDIFF`, `SINTER`, `SINTERCARD`, `SISMEMBER`,
+  `SLOWLOG`, `SMEMBERS`, `SMISMEMBER`, `SRANDMEMBER`, `SSCAN`, `STRLEN`,
+  `SUNION`, `TIME`, `TOUCH`, `TTL`, `TYPE`, `XINFO`, `XLEN`, `XPENDING`,
+  `XRANGE`, `XREAD`, `XREVRANGE`, `ZCARD`, `ZCOUNT`, `ZDIFF`, `ZINTER`,
+  `ZLEXCOUNT`, `ZMSCORE`, `ZRANDMEMBER`, `ZRANGE`, `ZRANGEBYLEX`,
+  `ZRANGEBYSCORE`, `ZRANK`, `ZREVRANGE`, `ZREVRANGEBYLEX`,
+  `ZREVRANGEBYSCORE`, `ZREVRANK`, `ZSCAN`, `ZSCORE`, `ZUNION`.
+- When `allowed_origins` contains `"*"`, cross-origin state-changing requests
+  are rejected unconditionally, even if `X-Requested-With` is present, so
+  wildcard CORS cannot be combined with a browser CSRF bypass.
+- Compat state-changing endpoints (`POST /__compat/session`,
+  `DELETE /__compat/session/{id}`, `POST /__compat/cmd/{id}.raw`, and the
+  WebSocket upgrade) apply the same cross-origin gate.
 
 ## Hiredis Compat Bridge
 

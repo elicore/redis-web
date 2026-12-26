@@ -19,7 +19,7 @@ use axum::{
     response::{IntoResponse, Response, Sse},
 };
 use futures::stream::StreamExt;
-use redis_web_core::format::select_jsonp_callback;
+use redis_web_core::format::{is_valid_jsonp_callback, select_jsonp_callback};
 use redis_web_core::interfaces::AuthContext;
 use serde_json::json;
 use std::collections::HashMap;
@@ -181,8 +181,20 @@ pub async fn handle_subscribe(
         );
     }
 
-    let mut rx = state.pubsub.subscribe(channel.clone()).await;
     let jsonp_callback = select_jsonp_callback(&params);
+    if let Some(callback) = jsonp_callback {
+        if !is_valid_jsonp_callback(callback) {
+            return with_cors(
+                (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({"error": "Invalid JSONP callback"})),
+                )
+                    .into_response(),
+            );
+        }
+    }
+
+    let mut rx = state.pubsub.subscribe(channel.clone()).await;
 
     if let Some(callback) = jsonp_callback {
         let channel_name = channel.clone();
@@ -289,9 +301,8 @@ fn wants_chunked_json(headers: &HeaderMap) -> bool {
     lowered.contains("application/json") || lowered.contains("application/*+json")
 }
 
-fn with_cors(mut response: Response) -> Response {
-    response
-        .headers_mut()
-        .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
+fn with_cors(response: Response) -> Response {
+    // CORS headers are applied by the server security-headers middleware based on
+    // the configured allowlist; never emit a wildcard here.
     response
 }

@@ -3,7 +3,10 @@ use crate::handler::{self, AppState};
 use crate::pubsub::{self, PubSubManager};
 use crate::redis::{self, DatabasePoolRegistry};
 use crate::websocket;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{header, HeaderValue};
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use axum::{
     routing::{delete, get, options, post},
     Router,
@@ -122,12 +125,59 @@ pub fn build_router_from_components(config: &Config, components: RuntimeComponen
         app = app.route("/.raw", get(websocket::ws_handler_raw));
     }
 
+    let cors_allowed_origins = config
+        .cors
+        .as_ref()
+        .map(|cors| cors.allowed_origins.clone())
+        .unwrap_or_default();
+
     app.layer(DefaultBodyLimit::max(
         config
             .http_max_request_size
             .unwrap_or(DEFAULT_HTTP_MAX_REQUEST_SIZE),
     ))
+    .layer(middleware::from_fn_with_state(
+        Arc::new(cors_allowed_origins),
+        security_headers_middleware,
+    ))
     .with_state(app_state)
+}
+
+/// Adds `X-Content-Type-Options: nosniff` to every response and applies
+/// allowlist-based CORS headers when the request `Origin` is configured.
+async fn security_headers_middleware(
+    State(allowed_origins): State<Arc<Vec<String>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+
+    if let Some(origin) = origin {
+        if allowed_origins.iter().any(|allowed| allowed == "*") {
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                HeaderValue::from_static("*"),
+            );
+        } else if allowed_origins.iter().any(|allowed| allowed == &origin) {
+            if let Ok(value) = HeaderValue::from_str(&origin) {
+                headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+                headers.append(header::VARY, HeaderValue::from_static("Origin"));
+            }
+        }
+    }
+
+    response
 }
 
 /// Builds the default Webdis router using the built-in parser and Redis executor.

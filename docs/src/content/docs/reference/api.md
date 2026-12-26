@@ -51,13 +51,21 @@ curl "http://127.0.0.1:7379/GET/hello?type=application/pdf"
 ```
 
 The `type=` parameter only changes the `Content-Type` header. It does not
-change the response body format.
+change the response body format. Values must be valid HTTP header values and
+use the safe MIME allowlist (`application/json`, `text/plain`, `text/csv`,
+`application/pdf`, `application/octet-stream`, `image/png`, `image/jpeg`,
+`image/gif`, `image/webp`); unsafe or malformed values such as `text/html` or
+CR/LF sequences are rejected with `400`.
+
+JSONP callbacks (`jsonp=` / `callback=`) must be valid JavaScript identifiers
+or member paths matching `[A-Za-z_$][A-Za-z0-9_$.]*`; invalid callbacks are
+rejected with `400`. All responses include `X-Content-Type-Options: nosniff`.
 
 ## Status mapping
 
 - `200` success
 - `400` malformed command
-- `403` ACL denial
+- `403` ACL denial or rejected cross-origin state-changing request
 - `500` execution/runtime error
 - `503` Redis unavailable
 

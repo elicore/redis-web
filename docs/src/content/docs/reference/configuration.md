@@ -172,6 +172,32 @@ Practical guidance:
 - In gRPC mode, `http_host`, `http_port`, `websockets`, `default_root`, and
   `compat_hiredis` stay in the config for compatibility but are not used.
 
+## HTTP Security and CORS
+
+HTTP responses always include `X-Content-Type-Options: nosniff`. By default
+redis-web does not emit `Access-Control-Allow-Origin`; configure exact origins
+to allow browser clients to read responses:
+
+```json
+{
+  "cors": {
+    "allowed_origins": ["https://app.example.com"]
+  }
+}
+```
+
+Attribute reference:
+
+- `allowed_origins` (default `[]`)
+  Exact `Origin` values allowed in `Access-Control-Allow-Origin`. An empty list
+  disables CORS headers. Using `"*"` is an explicit opt-in to wildcard CORS and
+  is not recommended.
+
+Cross-origin requests with an `Origin` (or `Sec-Fetch-Site: cross-site`) that
+invoke state-changing commands must also include the custom `X-Requested-With`
+header, which forces a browser CORS preflight; otherwise they are rejected with
+`403`. Read-only commands (`GET`, `INFO`, `HGETALL`, etc.) remain available.
+
 ## Hiredis Compat Bridge
 
 Use `compat_hiredis` to opt in to the session endpoints used by

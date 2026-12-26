@@ -897,10 +897,9 @@ fn resp_plain(status: StatusCode, payload: Vec<u8>) -> Response {
         .unwrap()
 }
 
-fn with_cors(mut response: Response) -> Response {
-    response
-        .headers_mut()
-        .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
+fn with_cors(response: Response) -> Response {
+    // CORS headers are applied by the server security-headers middleware based on
+    // the configured allowlist; never emit a wildcard here.
     response
 }
 

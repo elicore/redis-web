@@ -8,6 +8,9 @@
   "pool_size_per_thread": 10,
   "websockets": true,
   "http_max_request_size": 134217728,
+  "cors": {
+    "allowed_origins": []
+  },
   "verbosity": 4,
   "acl": [
     {

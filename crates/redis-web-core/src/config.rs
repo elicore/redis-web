@@ -53,6 +53,9 @@ pub struct Config {
     #[serde(default = "default_grpc")]
     pub grpc: GrpcConfig,
     pub http_max_request_size: Option<usize>,
+    /// Cross-origin CORS policy. No wildcard is emitted unless explicitly configured.
+    #[serde(default)]
+    pub cors: Option<CorsConfig>,
     pub default_root: Option<String>,
     pub verbosity: Option<usize>,
 }
@@ -100,6 +103,14 @@ pub struct SslConfig {
     pub client_cert: String,
     pub client_key: String,
     pub redis_sni: Option<String>,
+}
+
+/// Cross-origin resource sharing policy.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
+pub struct CorsConfig {
+    /// Exact `Origin` values allowed to read responses. Empty disables CORS headers.
+    #[serde(default)]
+    pub allowed_origins: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -306,6 +317,7 @@ impl Default for Config {
             compat_hiredis: None,
             grpc: default_grpc(),
             http_max_request_size: Some(DEFAULT_HTTP_MAX_REQUEST_SIZE),
+            cors: None,
             default_root: None,
             verbosity: Some(DEFAULT_VERBOSITY),
         }
@@ -365,6 +377,7 @@ const DEFAULT_CONFIG_KEY_ORDER: &[&str] = &[
     "websockets",
     "default_root",
     "http_max_request_size",
+    "cors",
     "verbosity",
     "ssl",
     "acl",

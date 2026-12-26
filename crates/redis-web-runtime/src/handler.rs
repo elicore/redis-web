@@ -3,12 +3,14 @@ use axum::body::Body; // Added Body
 use axum::extract::{ConnectInfo, OriginalUri};
 use axum::{
     extract::State,
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
 use redis::Value as RedisValue;
 use redis_web_core::acl::Acl;
-use redis_web_core::format::{json_value_response, select_jsonp_callback, OutputFormat};
+use redis_web_core::format::{
+    is_valid_jsonp_callback, json_value_response, select_jsonp_callback, OutputFormat,
+};
 use redis_web_core::interfaces::{
     AuthContext, CommandExecutionError, CommandExecutor, ParseRequestInput, RequestParser,
 };
@@ -71,14 +73,21 @@ use axum::body::Bytes;
 // use axum::http::HeaderMap; // Already imported above
 
 /// Handles CORS preflight requests for all command routes.
+///
+/// `Access-Control-Allow-Origin` is added by the security-headers middleware only
+/// when the request `Origin` matches `cors.allowed_origins`.
 pub async fn handle_options() -> Response {
     let mut headers = HeaderMap::new();
-    headers.insert("Access-Control-Allow-Origin", "*".parse().unwrap());
     headers.insert(
         "Access-Control-Allow-Methods",
         "GET, POST, PUT, OPTIONS".parse().unwrap(),
     );
-    headers.insert("Access-Control-Allow-Headers", "*".parse().unwrap());
+    headers.insert(
+        "Access-Control-Allow-Headers",
+        "Authorization, Content-Type, X-Requested-With"
+            .parse()
+            .unwrap(),
+    );
     (StatusCode::OK, headers).into_response()
 }
 
@@ -175,6 +184,7 @@ async fn process_request(
     auth_header: Option<String>,
     headers: HeaderMap,
 ) -> Response {
+    let is_get_request = body.is_none();
     let parsed = match state.request_parser.parse(ParseRequestInput {
         command_path: command.as_str(),
         params: &params,
@@ -184,7 +194,7 @@ async fn process_request(
     }) {
         Ok(parsed) => parsed,
         Err(error) => {
-            let jsonp = select_jsonp_callback(&params);
+            let jsonp = select_jsonp_callback(&params).filter(|cb| is_valid_jsonp_callback(cb));
             return json_value_response(
                 StatusCode::BAD_REQUEST,
                 json!({"error": request_parse_error_message(&error)}),
@@ -192,6 +202,19 @@ async fn process_request(
             );
         }
     };
+
+    // Reject cross-origin state-changing requests unless they carry a non-simple
+    // custom header (which forces a CORS preflight in browsers).
+    if is_cross_origin(&headers)
+        && requires_csrf_protection(is_get_request, parsed.command.command_name.as_str())
+        && !has_csrf_protection_header(&headers)
+    {
+        return json_value_response(
+            StatusCode::FORBIDDEN,
+            json!({"error": "Cross-origin request rejected; include the X-Requested-With header"}),
+            parsed.jsonp_callback.as_deref(),
+        );
+    }
 
     // Check ACL
     let auth = AuthContext {
@@ -255,8 +278,6 @@ async fn process_request(
                             let mut resp = StatusCode::NOT_MODIFIED.into_response();
                             resp.headers_mut()
                                 .insert(header::ETAG, tag.parse().unwrap());
-                            resp.headers_mut()
-                                .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
                             return resp;
                         }
                     }
@@ -315,8 +336,6 @@ async fn process_request(
                             let mut resp = StatusCode::NOT_MODIFIED.into_response();
                             resp.headers_mut()
                                 .insert(header::ETAG, tag.parse().unwrap());
-                            resp.headers_mut()
-                                .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
                             return resp;
                         }
                     }
@@ -375,11 +394,6 @@ async fn process_request(
         }
     };
 
-    // Add CORS headers to every response
-    response
-        .headers_mut()
-        .insert("Access-Control-Allow-Origin", "*".parse().unwrap());
-
     // Apply suffix-selected content types and/or `?type=<mime>` overrides.
     //
     // Precedence:
@@ -387,9 +401,18 @@ async fn process_request(
     // 2) JSONP content type (unless overridden)
     // 3) Extension mapping (e.g. `.png` => `image/png`)
     if let Some(ct) = parsed.content_type_override.as_deref() {
-        response
-            .headers_mut()
-            .insert(header::CONTENT_TYPE, ct.parse().unwrap());
+        match HeaderValue::from_str(ct) {
+            Ok(value) => {
+                response.headers_mut().insert(header::CONTENT_TYPE, value);
+            }
+            Err(_) => {
+                return json_value_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({"error": "Invalid content type override"}),
+                    None,
+                );
+            }
+        }
     } else if parsed.jsonp_callback.is_none() {
         // Only apply extension-derived content types when the response didn't already
         // define its own `Content-Type`. This avoids incorrectly overwriting error
@@ -420,7 +443,130 @@ fn request_parse_error_message(error: &RequestParseError) -> String {
             "Missing command after database prefix".to_string()
         }
         RequestParseError::InvalidCommand(message) => message.clone(),
+        RequestParseError::InvalidJsonpCallback => "Invalid JSONP callback".to_string(),
+        RequestParseError::InvalidContentType => "Invalid content type override".to_string(),
     }
+}
+
+const CSRF_PROTECTION_HEADER: &str = "x-requested-with";
+
+fn is_cross_origin(headers: &HeaderMap) -> bool {
+    if headers
+        .get("sec-fetch-site")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|site| site.eq_ignore_ascii_case("cross-site"))
+    {
+        return true;
+    }
+
+    let Some(origin) = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let Some(host) = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return true;
+    };
+    let origin_authority = origin
+        .split_once("://")
+        .map(|(_, authority)| authority)
+        .unwrap_or(origin)
+        .trim_end_matches('/');
+    !origin_authority.eq_ignore_ascii_case(host)
+}
+
+fn has_csrf_protection_header(headers: &HeaderMap) -> bool {
+    headers
+        .get(CSRF_PROTECTION_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+fn requires_csrf_protection(is_get_request: bool, command_name: &str) -> bool {
+    if is_get_request {
+        !is_read_only_command(command_name)
+    } else {
+        true
+    }
+}
+
+fn is_read_only_command(command_name: &str) -> bool {
+    matches!(
+        command_name.to_ascii_uppercase().as_str(),
+        "BITCOUNT"
+            | "BITPOS"
+            | "COMMAND"
+            | "DBSIZE"
+            | "DUMP"
+            | "ECHO"
+            | "EXISTS"
+            | "GEODIST"
+            | "GEOHASH"
+            | "GEOPOS"
+            | "GEORADIUS_RO"
+            | "GEOSEARCH"
+            | "GET"
+            | "GETBIT"
+            | "GETRANGE"
+            | "HGET"
+            | "HGETALL"
+            | "HEXISTS"
+            | "HKEYS"
+            | "HLEN"
+            | "HMGET"
+            | "HRANDFIELD"
+            | "HSCAN"
+            | "HSTRLEN"
+            | "HVALS"
+            | "INFO"
+            | "KEYS"
+            | "LASTSAVE"
+            | "LCS"
+            | "LINDEX"
+            | "LLEN"
+            | "LPOS"
+            | "LRANGE"
+            | "MGET"
+            | "PING"
+            | "PFCOUNT"
+            | "PTTL"
+            | "RANDOMKEY"
+            | "SCAN"
+            | "SCARD"
+            | "SISMEMBER"
+            | "SMEMBERS"
+            | "SMISMEMBER"
+            | "SRANDMEMBER"
+            | "SSCAN"
+            | "STRLEN"
+            | "TIME"
+            | "TTL"
+            | "TYPE"
+            | "XLEN"
+            | "XPENDING"
+            | "XRANGE"
+            | "XREAD"
+            | "XREVRANGE"
+            | "ZCARD"
+            | "ZCOUNT"
+            | "ZLEXCOUNT"
+            | "ZMSCORE"
+            | "ZRANDMEMBER"
+            | "ZRANGE"
+            | "ZRANGEBYLEX"
+            | "ZRANGEBYSCORE"
+            | "ZRANK"
+            | "ZREVRANGE"
+            | "ZREVRANGEBYLEX"
+            | "ZREVRANGEBYSCORE"
+            | "ZREVRANK"
+            | "ZSCAN"
+            | "ZSCORE"
+    )
 }
 
 /// Converts a Redis response value (RedisValue) into a JSON Value.

@@ -454,6 +454,30 @@ fn test_compat_hiredis_config_rate_limit_default() {
 }
 
 #[test]
+fn test_cors_config_parses_and_defaults_empty() {
+    let default_config = Config::default();
+    assert!(
+        default_config
+            .cors
+            .as_ref()
+            .map(|c| c.allowed_origins.is_empty())
+            .unwrap_or(true),
+        "CORS must not default to a wildcard"
+    );
+
+    let config_json = r#"{
+        "cors": { "allowed_origins": ["https://app.example"] }
+    }"#;
+    let mut file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
+    write!(file, "{}", config_json).unwrap();
+    let config = Config::new(file.path().to_str().unwrap()).unwrap();
+    assert_eq!(
+        config.cors.expect("cors should parse").allowed_origins,
+        vec!["https://app.example".to_string()]
+    );
+}
+
+#[test]
 fn test_grpc_config_parses() {
     let config_json = r#"{
         "transport_mode": "grpc",

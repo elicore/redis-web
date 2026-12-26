@@ -63,6 +63,15 @@ impl Acl {
     }
 
     pub fn check(&self, ip: IpAddr, command: &str, auth_header: Option<&str>) -> bool {
+        self.check_optional_ip(Some(ip), command, auth_header)
+    }
+
+    fn check_optional_ip(
+        &self,
+        ip: Option<IpAddr>,
+        command: &str,
+        auth_header: Option<&str>,
+    ) -> bool {
         if self.rules.is_empty() {
             return true; // No ACLs means everything is allowed (default)
         }
@@ -94,13 +103,16 @@ impl Acl {
     }
 
     pub fn check_auth(&self, auth: &AuthContext, command: &str) -> bool {
-        self.check(auth.client_ip, command, auth.authorization.as_deref())
+        self.check_optional_ip(auth.client_ip, command, auth.authorization.as_deref())
     }
 }
 
 impl AclRule {
-    fn matches(&self, ip: IpAddr, auth_header: Option<&str>) -> bool {
+    fn matches(&self, ip: Option<IpAddr>, auth_header: Option<&str>) -> bool {
         if let Some(subnet) = &self.ip_subnet {
+            let Some(ip) = ip else {
+                return false;
+            };
             if !subnet.contains(&ip) {
                 return false;
             }
@@ -294,5 +306,22 @@ mod tests {
     fn no_rules_allows_all_commands() {
         let acl = Acl::new(None).unwrap();
         assert!(acl.check(ip(127, 0, 0, 1), "FLUSHALL", None));
+    }
+
+    #[test]
+    fn unknown_client_ip_does_not_match_ip_rule() {
+        let acl = Acl::new(Some(vec![rule(
+            Some("127.0.0.1"),
+            None,
+            Some(&["*"]),
+            None,
+        )]))
+        .unwrap();
+        let auth = AuthContext {
+            client_ip: None,
+            authorization: None,
+        };
+
+        assert!(!acl.check_auth(&auth, "GET"));
     }
 }

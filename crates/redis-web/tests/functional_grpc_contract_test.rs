@@ -154,3 +154,30 @@ async fn test_grpc_acl_uses_authorization_metadata() {
 
     client.execute(request).await.unwrap();
 }
+
+#[tokio::test]
+async fn test_grpc_ip_acl_matches_loopback_peer() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let mut cfg = functional_config();
+    cfg.transport_mode = TransportMode::Grpc;
+    cfg.acl = Some(vec![AclConfig {
+        http_basic_auth: None,
+        ip: Some("127.0.0.1".to_string()),
+        enabled: Some(vec!["*".to_string()]),
+        disabled: None,
+    }]);
+
+    let server = GrpcFunctionalServer::spawn(cfg, executor).await;
+    let mut client = RedisGatewayClient::connect(format!("http://{}", server.addr))
+        .await
+        .unwrap();
+
+    client
+        .execute(proto::CommandRequest {
+            command: "GET".to_string(),
+            database: None,
+            args: vec![b"hello".to_vec()],
+        })
+        .await
+        .unwrap();
+}

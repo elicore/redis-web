@@ -142,6 +142,13 @@ pub struct CompatHiRedisConfig {
     pub max_sessions: usize,
     /// Hard cap on commands accepted in a single pipelined compat request.
     pub max_pipeline_commands: usize,
+    /// Maximum session create attempts per client IP in a rolling minute.
+    #[serde(default = "default_max_session_creates_per_minute")]
+    pub max_session_creates_per_minute: usize,
+}
+
+fn default_max_session_creates_per_minute() -> usize {
+    60
 }
 
 impl Default for CompatHiRedisConfig {
@@ -152,6 +159,7 @@ impl Default for CompatHiRedisConfig {
             session_ttl_sec: 300,
             max_sessions: 1024,
             max_pipeline_commands: 256,
+            max_session_creates_per_minute: default_max_session_creates_per_minute(),
         }
     }
 }

@@ -3,7 +3,7 @@ use futures::Stream;
 use redis::Value as RedisValue;
 use redis_web_core::config::{Config, DEFAULT_HTTP_MAX_REQUEST_SIZE};
 use redis_web_core::interfaces::{AuthContext, CommandExecutionError, ExecutableCommand};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -282,10 +282,7 @@ fn authorize(state: &AppState, auth: &AuthContext, command: &str) -> Result<(), 
 
 fn auth_context<T>(request: &Request<T>) -> AuthContext {
     AuthContext {
-        client_ip: request
-            .remote_addr()
-            .map(|addr| addr.ip())
-            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        client_ip: request.remote_addr().map(|addr| addr.ip()),
         authorization: authorization_header(request.metadata()),
     }
 }
@@ -399,5 +396,27 @@ mod tests {
         let error = redis_value_to_proto(RedisValue::Boolean(true))
             .expect_err("RESP3 boolean should be unsupported in v1");
         assert_eq!(error.code(), tonic::Code::Internal);
+    }
+
+    #[test]
+    fn missing_remote_addr_does_not_match_localhost_allow_rule() {
+        use redis_web_core::acl::Acl;
+        use redis_web_core::config::AclConfig;
+
+        let acl = Acl::new(Some(vec![AclConfig {
+            ip: Some("127.0.0.1".to_string()),
+            http_basic_auth: None,
+            enabled: Some(vec!["*".to_string()]),
+            disabled: None,
+        }]))
+        .unwrap();
+
+        let request = Request::new(());
+        let auth = auth_context(&request);
+        assert_eq!(auth.client_ip, None);
+        assert!(
+            !acl.check_auth(&auth, "GET"),
+            "unknown peer address must not match a 127.0.0.1 rule"
+        );
     }
 }

@@ -3,20 +3,38 @@ use crate::handler::AppState;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
+        ConnectInfo, State,
     },
+    http::{header, HeaderMap},
     response::Response,
 };
 use futures::{sink::SinkExt, stream::StreamExt};
-use redis_web_core::interfaces::{CommandExecutionError, ExecutableCommand};
+use redis_web_core::interfaces::{AuthContext, CommandExecutionError, ExecutableCommand};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-pub async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> Response {
-    ws.on_upgrade(|socket| handle_socket(socket, state))
+fn ws_auth_context(addr: SocketAddr, headers: &HeaderMap) -> AuthContext {
+    AuthContext {
+        client_ip: Some(addr.ip()),
+        authorization: headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string),
+    }
 }
 
-async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
+pub async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = ws_auth_context(addr, &headers);
+    ws.on_upgrade(move |socket| handle_socket(socket, state, auth))
+}
+
+async fn handle_socket(socket: WebSocket, state: Arc<AppState>, auth: AuthContext) {
     let (mut sender, mut receiver) = socket.split();
     let (tx, mut rx) = mpsc::channel::<Message>(100);
 
@@ -47,8 +65,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let cmd_name = &parsed[0];
                 let args = &parsed[1..];
 
-                // Check ACL (TODO: Need IP here, but WebSocketUpgrade doesn't provide it easily without wrapper)
-                // For now, skipping ACL check for WS or assuming allow.
+                if !state.acl.check_auth(&auth, cmd_name) {
+                    let _ = tx
+                        .send(Message::Text(
+                            serde_json::json!({"error": "Forbidden"}).to_string().into(),
+                        ))
+                        .await;
+                    continue;
+                }
 
                 if cmd_name.eq_ignore_ascii_case("SUBSCRIBE") {
                     if args.is_empty() {
@@ -116,15 +140,21 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 /// Axum handler for raw RESP WebSocket connections at `/.raw`.
 ///
 /// This endpoint allows clients to send and receive raw Redis protocol frames.
-pub async fn ws_handler_raw(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> Response {
-    ws.on_upgrade(|socket| handle_socket_raw(socket, state))
+pub async fn ws_handler_raw(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = ws_auth_context(addr, &headers);
+    ws.on_upgrade(move |socket| handle_socket_raw(socket, state, auth))
 }
 
 /// Main loop for raw RESP WebSocket connections.
 ///
 /// It maintains a buffer for incoming data, parses complete RESP commands,
 /// executes them against Redis, and sends the raw RESP responses back.
-async fn handle_socket_raw(socket: WebSocket, state: Arc<AppState>) {
+async fn handle_socket_raw(socket: WebSocket, state: Arc<AppState>, auth: AuthContext) {
     let (mut sender, mut receiver) = socket.split();
     let mut buffer = Vec::new();
 
@@ -159,10 +189,22 @@ async fn handle_socket_raw(socket: WebSocket, state: Arc<AppState>) {
                         continue;
                     }
 
+                    let command_name = String::from_utf8_lossy(&args[0]).to_string();
+                    if !state.acl.check_auth(&auth, &command_name) {
+                        if sender
+                            .send(Message::Binary(b"-ERR forbidden\r\n".to_vec().into()))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        continue;
+                    }
+
                     // Get a connection from the default DB pool.
                     let command = ExecutableCommand {
                         target_database: state.default_database,
-                        command_name: String::from_utf8_lossy(&args[0]).to_string(),
+                        command_name,
                         args: args[1..].to_vec(),
                     };
 

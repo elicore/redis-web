@@ -13,16 +13,18 @@
 use crate::handler::AppState;
 use axum::{
     body::{Body, Bytes},
-    extract::{Path, Query, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::sse::{Event, KeepAlive},
     response::{IntoResponse, Response, Sse},
 };
 use futures::stream::StreamExt;
 use redis_web_core::format::select_jsonp_callback;
+use redis_web_core::interfaces::AuthContext;
 use serde_json::json;
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tracing::{error, info};
@@ -160,7 +162,25 @@ pub async fn handle_subscribe(
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
 ) -> Response {
+    let auth = AuthContext {
+        client_ip: Some(addr.ip()),
+        authorization: headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string),
+    };
+    if !state.acl.check_auth(&auth, "SUBSCRIBE") {
+        return with_cors(
+            (
+                StatusCode::FORBIDDEN,
+                axum::Json(json!({"error": "Forbidden"})),
+            )
+                .into_response(),
+        );
+    }
+
     let mut rx = state.pubsub.subscribe(channel.clone()).await;
     let jsonp_callback = select_jsonp_callback(&params);
 

@@ -184,7 +184,8 @@ hiredis-compatible clients.
     "path_prefix": "/__compat",
     "session_ttl_sec": 300,
     "max_sessions": 1024,
-    "max_pipeline_commands": 256
+    "max_pipeline_commands": 256,
+    "max_session_creates_per_minute": 60
   }
 }
 ```
@@ -196,6 +197,11 @@ Current behavior:
 - `session_ttl_sec` controls idle cleanup and keeps stale sessions from leaking resources.
 - `max_sessions` limits concurrent active sessions.
 - `max_pipeline_commands` rejects oversized pipelined payloads in one request.
+- `max_session_creates_per_minute` rate-limits session creation per client IP; excess
+  attempts return `429`.
+- Session create/delete endpoints require ACL permission for the `SESSION` action;
+  stream endpoints require `SUBSCRIBE` permission. Commands executed on a session
+  are checked individually against the ACL.
 
 For v1, transport mode selection is handled by redis-web only; direct/HTTP/ws mode
 switching and richer auth controls are currently not configured through `compat_hiredis`.
@@ -237,7 +243,8 @@ Use these defaults when a hard limit is desired for embedded clients.
     "path_prefix": "/__compat",
     "session_ttl_sec": 30,
     "max_sessions": 64,
-    "max_pipeline_commands": 4
+    "max_pipeline_commands": 4,
+    "max_session_creates_per_minute": 10
   }
 }
 ```
@@ -246,6 +253,8 @@ Use these defaults when a hard limit is desired for embedded clients.
 - `max_sessions`: create will return `429` when the pool is exhausted.
 - `max_pipeline_commands`: command endpoint returns `400` when the request frame count
   exceeds this limit.
+- `max_session_creates_per_minute`: create will return `429` when the per-IP limit
+  is exceeded.
 
 ## ACL Rules
 

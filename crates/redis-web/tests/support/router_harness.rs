@@ -1,8 +1,9 @@
 #![allow(dead_code)]
 
 use crate::support::stub_executor::ScriptedStubExecutor;
-use redis_web_core::config::Config;
+use redis_web_core::config::{Config, TransportMode};
 use redis_web_core::request::WebdisRequestParser;
+use redis_web_runtime::compat::CompatSessionManager;
 use redis_web_runtime::grpc;
 use redis_web_runtime::server::{self, ServerDependencies};
 use std::net::SocketAddr;
@@ -31,6 +32,12 @@ impl FunctionalServer {
         let pubsub_client = redis_web_runtime::redis::create_pubsub_client(&config)
             .expect("pubsub client config should be valid");
         let pubsub = redis_web_runtime::pubsub::PubSubManager::new(pubsub_client);
+        let compat_hiredis = match (config.transport_mode, config.compat_hiredis.as_ref()) {
+            (TransportMode::Rest, Some(cfg)) if cfg.enabled => Some(Arc::new(
+                CompatSessionManager::new(&config).expect("compat client config should be valid"),
+            )),
+            _ => None,
+        };
 
         let app = server::build_router_with_dependencies(
             &config,
@@ -40,7 +47,7 @@ impl FunctionalServer {
             },
             pools,
             pubsub,
-            None,
+            compat_hiredis,
         )
         .expect("ACL config should be valid");
 

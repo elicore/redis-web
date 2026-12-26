@@ -8,11 +8,12 @@ use futures::{SinkExt, StreamExt};
 use redis::aio::MultiplexedConnection;
 use redis::Value;
 use redis_web_core::config::{CompatHiRedisConfig, Config};
+use redis_web_core::interfaces::AuthContext;
 use redis_web_core::resp;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,6 +28,7 @@ pub struct CompatSessionSettings {
     pub session_ttl: Duration,
     pub max_sessions: usize,
     pub max_pipeline_commands: usize,
+    pub max_session_creates_per_minute: usize,
 }
 
 impl CompatSessionSettings {
@@ -42,6 +44,7 @@ impl CompatSessionSettings {
             session_ttl: Duration::from_secs(cfg.session_ttl_sec),
             max_sessions: cfg.max_sessions,
             max_pipeline_commands: cfg.max_pipeline_commands,
+            max_session_creates_per_minute: cfg.max_session_creates_per_minute,
         }
     }
 }
@@ -66,10 +69,12 @@ pub struct CompatSessionManager {
     command_client: redis::Client,
     pubsub_client: redis::Client,
     sessions: RwLock<HashMap<String, Arc<CompatSession>>>,
+    create_attempts: Mutex<HashMap<IpAddr, Vec<Instant>>>,
 }
 
 pub enum CreateSessionError {
     LimitReached,
+    RateLimited,
     BackendUnavailable(String),
 }
 
@@ -84,6 +89,7 @@ impl CompatSessionManager {
             command_client,
             pubsub_client,
             sessions: RwLock::new(HashMap::new()),
+            create_attempts: Mutex::new(HashMap::new()),
         })
     }
 
@@ -91,7 +97,29 @@ impl CompatSessionManager {
         &self.settings
     }
 
-    pub async fn create_session(&self) -> Result<Arc<CompatSession>, CreateSessionError> {
+    async fn record_create_attempt(&self, client_ip: IpAddr) -> bool {
+        let now = Instant::now();
+        let window = Duration::from_secs(60);
+        let mut attempts = self.create_attempts.lock().await;
+        attempts.retain(|_, entries| {
+            entries.retain(|at| now.saturating_duration_since(*at) < window);
+            !entries.is_empty()
+        });
+        let entries = attempts.entry(client_ip).or_default();
+        if entries.len() >= self.settings.max_session_creates_per_minute {
+            return false;
+        }
+        entries.push(now);
+        true
+    }
+
+    pub async fn create_session(
+        &self,
+        client_ip: IpAddr,
+    ) -> Result<Arc<CompatSession>, CreateSessionError> {
+        if !self.record_create_attempt(client_ip).await {
+            return Err(CreateSessionError::RateLimited);
+        }
         self.sweep_expired().await;
 
         {
@@ -496,17 +524,25 @@ async fn handle_pubsub_command(
     Ok(replies)
 }
 
-pub async fn create_session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+pub async fn create_session(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
     let Some(manager) = state.compat_hiredis.clone() else {
         return with_cors((StatusCode::NOT_FOUND, Body::from("compat disabled")).into_response());
     };
+
+    if !session_endpoint_allowed(&state, addr, &headers, "SESSION") {
+        return forbidden_response();
+    }
 
     let host = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("127.0.0.1");
 
-    match manager.create_session().await {
+    match manager.create_session(addr.ip()).await {
         Ok(session) => {
             let prefix = manager.settings().path_prefix.clone();
             let id = session.id().to_string();
@@ -528,6 +564,13 @@ pub async fn create_session(State(state): State<Arc<AppState>>, headers: HeaderM
             )
                 .into_response(),
         ),
+        Err(CreateSessionError::RateLimited) => with_cors(
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                axum::Json(json!({"error": "compat session rate limit exceeded"})),
+            )
+                .into_response(),
+        ),
         Err(CreateSessionError::BackendUnavailable(error)) => with_cors(
             (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -541,10 +584,16 @@ pub async fn create_session(State(state): State<Arc<AppState>>, headers: HeaderM
 pub async fn delete_session(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
 ) -> Response {
     let Some(manager) = state.compat_hiredis.clone() else {
         return with_cors((StatusCode::NOT_FOUND, Body::from("compat disabled")).into_response());
     };
+
+    if !session_endpoint_allowed(&state, addr, &headers, "SESSION") {
+        return forbidden_response();
+    }
 
     if manager.remove_session(&session_id).await {
         with_cors(StatusCode::NO_CONTENT.into_response())
@@ -624,10 +673,16 @@ pub async fn command_raw(
 pub async fn stream_raw(
     State(state): State<Arc<AppState>>,
     Path(session_path): Path<String>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
 ) -> Response {
     let Some(manager) = state.compat_hiredis.clone() else {
         return with_cors((StatusCode::NOT_FOUND, Body::from("compat disabled")).into_response());
     };
+
+    if !session_endpoint_allowed(&state, addr, &headers, "SUBSCRIBE") {
+        return forbidden_response();
+    }
 
     let session_id = normalize_raw_session_path(session_path);
     let Some(session) = manager.get_session(&session_id).await else {
@@ -782,6 +837,29 @@ fn extract_auth_header(headers: &HeaderMap) -> Option<String> {
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
         .map(|s| s.to_string())
+}
+
+fn session_endpoint_allowed(
+    state: &Arc<AppState>,
+    addr: SocketAddr,
+    headers: &HeaderMap,
+    command: &str,
+) -> bool {
+    let auth = AuthContext {
+        client_ip: Some(addr.ip()),
+        authorization: extract_auth_header(headers),
+    };
+    state.acl.check_auth(&auth, command)
+}
+
+fn forbidden_response() -> Response {
+    with_cors(
+        (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"error": "Forbidden"})),
+        )
+            .into_response(),
+    )
 }
 
 enum ParseResult {

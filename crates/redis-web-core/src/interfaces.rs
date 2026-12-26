@@ -25,7 +25,9 @@ pub struct ExecutableCommand {
 
 #[derive(Debug, Clone)]
 pub struct AuthContext {
-    pub client_ip: IpAddr,
+    /// Peer IP address, or `None` when the transport cannot determine it.
+    /// A missing peer address never matches an IP-scoped ACL rule.
+    pub client_ip: Option<IpAddr>,
     pub authorization: Option<String>,
 }
 

@@ -415,7 +415,8 @@ fn test_compat_hiredis_config_parses() {
             "path_prefix": "/bridge",
             "session_ttl_sec": 120,
             "max_sessions": 64,
-            "max_pipeline_commands": 32
+            "max_pipeline_commands": 32,
+            "max_session_creates_per_minute": 7
         }
     }"#;
 
@@ -429,6 +430,27 @@ fn test_compat_hiredis_config_parses() {
     assert_eq!(compat.session_ttl_sec, 120);
     assert_eq!(compat.max_sessions, 64);
     assert_eq!(compat.max_pipeline_commands, 32);
+    assert_eq!(compat.max_session_creates_per_minute, 7);
+}
+
+#[test]
+fn test_compat_hiredis_config_rate_limit_default() {
+    let config_json = r#"{
+        "compat_hiredis": {
+            "enabled": true,
+            "path_prefix": "/bridge",
+            "session_ttl_sec": 120,
+            "max_sessions": 64,
+            "max_pipeline_commands": 32
+        }
+    }"#;
+
+    let mut file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
+    write!(file, "{}", config_json).unwrap();
+
+    let config = Config::new(file.path().to_str().unwrap()).unwrap();
+    let compat = config.compat_hiredis.expect("compat_hiredis should parse");
+    assert_eq!(compat.max_session_creates_per_minute, 60);
 }
 
 #[test]

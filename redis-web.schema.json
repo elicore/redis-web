@@ -255,6 +255,12 @@
           "minimum": 1,
           "default": 256,
           "description": "Maximum commands accepted in one pipelined compat request."
+        },
+        "max_session_creates_per_minute": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 60,
+          "description": "Maximum compat session create attempts allowed per client IP in a rolling minute."
         }
       }
     },

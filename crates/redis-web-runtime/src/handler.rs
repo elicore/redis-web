@@ -195,7 +195,7 @@ async fn process_request(
 
     // Check ACL
     let auth = AuthContext {
-        client_ip: addr.ip(),
+        client_ip: Some(addr.ip()),
         authorization: auth_header,
     };
 

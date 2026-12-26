@@ -1,3 +1,5 @@
+#![cfg(feature = "grpc")]
+
 mod support;
 
 use futures_util::{SinkExt, StreamExt};

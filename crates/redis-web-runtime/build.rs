@@ -1,9 +1,19 @@
 use std::env;
+#[cfg(feature = "grpc")]
 use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=proto/redis_web/v1/gateway.proto");
 
+    if env::var_os("CARGO_FEATURE_GRPC").is_none() {
+        return;
+    }
+
+    compile_grpc();
+}
+
+#[cfg(feature = "grpc")]
+fn compile_grpc() {
     let protoc = protoc_bin_vendored::protoc_bin_path().expect("vendored protoc should exist");
     unsafe {
         env::set_var("PROTOC", protoc);
@@ -19,3 +29,6 @@ fn main() {
         .compile_protos(&["proto/redis_web/v1/gateway.proto"], &["proto"])
         .expect("gRPC proto compilation should succeed");
 }
+
+#[cfg(not(feature = "grpc"))]
+fn compile_grpc() {}

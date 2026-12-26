@@ -19,7 +19,7 @@ cargo run -p redis-web --bin redis-web -- --write-minimal-config
 Run the explicit gRPC binary against a gRPC config:
 
 ```bash
-cargo run -p redis-web --bin redis-web-grpc -- docs/examples/config/redis-web.grpc.json
+cargo run -p redis-web --features grpc --bin redis-web-grpc -- docs/examples/config/redis-web.grpc.json
 ```
 
 `webdis` compatibility is still available as a temporary alias:

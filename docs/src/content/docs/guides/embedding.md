@@ -27,3 +27,12 @@ let router = server::build_router(&cfg)?;
 For custom parser/executor wiring, use `build_router_with_dependencies(...)`.
 That hook is useful when you want to inject your own Redis client, attach
 metrics, or wrap the executor with extra authorization logic.
+
+Optional surfaces are feature-gated so the default REST embedding stays lean:
+
+- Enable `compat` on `redis-web-runtime` (or `redis-web`) to compile the
+  `/__compat/*` hiredis session routes.
+- Enable `grpc` on `redis-web-runtime` (or `redis-web`) to compile the tonic
+  gateway and the `redis-web-grpc` binary.
+- Without `compat`, enabling `compat_hiredis` in config returns
+  `ServerBuildError::CompatFeatureDisabled` instead of silently ignoring it.

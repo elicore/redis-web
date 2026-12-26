@@ -65,13 +65,13 @@ clean:
 # compat, gRPC, or performance harnesses.
 test:
 	cargo test -p redis-web --lib
-	cargo test -p redis-web --test config_test --test handler_test --test functional_interface_mapping_test --test functional_http_contract_test --test functional_ws_contract_test
+	cargo test -p redis-web --features compat --test config_test --test handler_test --test functional_interface_mapping_test --test functional_http_contract_test --test functional_ws_contract_test
 
 test_unit:
-	cargo test --workspace --lib
+	cargo test --workspace --lib --all-features
 
 test_functional:
-	cargo test -p redis-web --test config_test --test handler_test --test functional_interface_mapping_test --test functional_http_contract_test --test functional_ws_contract_test
+	cargo test -p redis-web --features compat --test config_test --test handler_test --test functional_interface_mapping_test --test functional_http_contract_test --test functional_ws_contract_test
 
 test_integration:
 	$(MAKE) test_integration_core
@@ -80,10 +80,14 @@ test_integration_core:
 	cargo test -p redis-web --test integration_process_boot_test --test integration_redis_http_test --test integration_redis_pubsub_test --test integration_redis_socket_test --test websocket_raw_test
 
 test_grpc:
-	cargo test -p redis-web --test functional_grpc_contract_test --test integration_redis_grpc_test
+	cargo test -p redis-web --features grpc --test functional_grpc_contract_test --test integration_redis_grpc_test
 
 test_compat:
-	cargo test -p redis-web --test integration_hiredis_compat_test
+	cargo test -p redis-web --features compat --test integration_hiredis_compat_test
+
+check_default_surface:
+	./scripts/check-default-surface.sh
+	cargo check --workspace --all-targets --all-features
 
 perftest:
 	./crates/redis-web/tests/bench.sh
@@ -108,4 +112,4 @@ ci_local_linux_arm:
 
 ci_local: ci_local_linux ci_local_linux_arm
 
-.PHONY: all build build_hiredis_compat test_hiredis_compat_fixture bench_hiredis_compat bench_config_compare compat_redispy_bootstrap compat_redispy_build_hiredis compat_redispy_test compat_redispy_audit compat_redispy_regression compat_runtime_matrix compat_async_matrix compat_no_unsupported_sync_audit compat_ssl_audit clean install test test_integration test_integration_core test_grpc test_compat perftest test_all ci_local ci_local_linux ci_local_linux_arm
+.PHONY: all build build_hiredis_compat test_hiredis_compat_fixture bench_hiredis_compat bench_config_compare compat_redispy_bootstrap compat_redispy_build_hiredis compat_redispy_test compat_redispy_audit compat_redispy_regression compat_runtime_matrix compat_async_matrix compat_no_unsupported_sync_audit compat_ssl_audit clean install test test_unit test_functional test_integration test_integration_core test_grpc test_compat check_default_surface perftest test_all ci_local ci_local_linux ci_local_linux_arm

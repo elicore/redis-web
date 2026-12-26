@@ -1,5 +1,7 @@
+#[cfg(feature = "compat")]
 pub mod compat;
 pub mod executor;
+#[cfg(feature = "grpc")]
 pub mod grpc;
 pub mod handler;
 pub mod pipeline;

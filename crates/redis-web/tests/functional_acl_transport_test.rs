@@ -2,7 +2,9 @@ mod support;
 
 use base64::{engine::general_purpose, Engine as _};
 use futures_util::{SinkExt, StreamExt};
-use redis_web_core::config::{AclConfig, CompatHiRedisConfig};
+use redis_web_core::config::AclConfig;
+#[cfg(feature = "compat")]
+use redis_web_core::config::CompatHiRedisConfig;
 use reqwest::Client;
 use std::sync::Arc;
 use support::router_harness::{functional_config, FunctionalServer};
@@ -200,6 +202,7 @@ async fn test_http_subscribe_denies_disabled_subscribe_command() {
     assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
 }
 
+#[cfg(feature = "compat")]
 #[tokio::test]
 async fn test_compat_session_endpoints_require_acl_auth() {
     let executor = Arc::new(ScriptedStubExecutor::new());
@@ -284,6 +287,7 @@ async fn test_compat_session_endpoints_require_acl_auth() {
     assert_eq!(delete_allowed.status(), reqwest::StatusCode::NOT_FOUND);
 }
 
+#[cfg(feature = "compat")]
 #[tokio::test]
 async fn test_compat_session_create_is_rate_limited_per_ip() {
     let executor = Arc::new(ScriptedStubExecutor::new());

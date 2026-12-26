@@ -1,3 +1,5 @@
+#![cfg(feature = "grpc")]
+
 mod support;
 
 use redis_web_runtime::grpc::proto::{self, redis_gateway_client::RedisGatewayClient};

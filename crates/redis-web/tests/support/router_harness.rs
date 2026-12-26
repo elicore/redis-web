@@ -1,9 +1,13 @@
 #![allow(dead_code)]
 
 use crate::support::stub_executor::ScriptedStubExecutor;
-use redis_web_core::config::{Config, TransportMode};
+use redis_web_core::config::Config;
+#[cfg(feature = "compat")]
+use redis_web_core::config::TransportMode;
 use redis_web_core::request::WebdisRequestParser;
+#[cfg(feature = "compat")]
 use redis_web_runtime::compat::CompatSessionManager;
+#[cfg(feature = "grpc")]
 use redis_web_runtime::grpc;
 use redis_web_runtime::server::{self, ServerDependencies};
 use std::net::SocketAddr;
@@ -16,6 +20,7 @@ pub struct FunctionalServer {
     _task: JoinHandle<()>,
 }
 
+#[cfg(feature = "grpc")]
 pub struct GrpcFunctionalServer {
     pub addr: SocketAddr,
     _task: JoinHandle<()>,
@@ -32,11 +37,23 @@ impl FunctionalServer {
         let pubsub_client = redis_web_runtime::redis::create_pubsub_client(&config)
             .expect("pubsub client config should be valid");
         let pubsub = redis_web_runtime::pubsub::PubSubManager::new(pubsub_client);
+        #[cfg(feature = "compat")]
         let compat_hiredis = match (config.transport_mode, config.compat_hiredis.as_ref()) {
             (TransportMode::Rest, Some(cfg)) if cfg.enabled => Some(Arc::new(
                 CompatSessionManager::new(&config).expect("compat client config should be valid"),
             )),
             _ => None,
+        };
+        #[cfg(not(feature = "compat"))]
+        let compat_hiredis = {
+            assert!(
+                !matches!(
+                    (config.transport_mode, config.compat_hiredis.as_ref()),
+                    (redis_web_core::config::TransportMode::Rest, Some(cfg)) if cfg.enabled
+                ),
+                "compat_hiredis test server requires the `compat` feature"
+            );
+            None
         };
 
         let app = server::build_router_with_dependencies(
@@ -66,6 +83,7 @@ impl FunctionalServer {
     }
 }
 
+#[cfg(feature = "grpc")]
 impl GrpcFunctionalServer {
     pub async fn spawn(config: Config, executor: Arc<ScriptedStubExecutor>) -> Self {
         let pool =

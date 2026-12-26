@@ -3,7 +3,9 @@ use redis_web_compat::{
     legacy_alias_notice, resolve_default_config, InvocationKind, LEGACY_CONFIG_NAME,
 };
 use redis_web_core::config::{Config, TransportMode, DEFAULT_VERBOSITY};
-use redis_web_runtime::{grpc, server};
+#[cfg(feature = "grpc")]
+use redis_web_runtime::grpc;
+use redis_web_runtime::server;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -12,6 +14,7 @@ use tracing::{error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 const HTTP_APP_NAME: &str = "redis-web";
+#[cfg(feature = "grpc")]
 const GRPC_APP_NAME: &str = "redis-web-grpc";
 
 #[derive(Parser, Debug)]
@@ -54,6 +57,7 @@ pub fn run(kind: InvocationKind) {
     start_http_runtime(config);
 }
 
+#[cfg(feature = "grpc")]
 pub fn run_grpc(kind: InvocationKind) {
     if matches!(kind, InvocationKind::LegacyAlias) {
         eprintln!("{}", legacy_alias_notice());
@@ -185,6 +189,7 @@ fn start_http_runtime(config: Config) {
     runtime.build().unwrap().block_on(async_main_http(config));
 }
 
+#[cfg(feature = "grpc")]
 fn start_grpc_runtime(config: Config) {
     info!("Building Tokio runtime");
     let mut runtime = tokio::runtime::Builder::new_multi_thread();
@@ -216,6 +221,7 @@ async fn async_main_http(config: Config) {
     }
 }
 
+#[cfg(feature = "grpc")]
 async fn async_main_grpc(config: Config) {
     let components = match server::build_runtime(&config) {
         Ok(components) => components,
@@ -236,6 +242,7 @@ async fn async_main_grpc(config: Config) {
     }
 }
 
+#[cfg(feature = "grpc")]
 fn log_ignored_rest_settings(config: &Config) {
     let mut ignored = Vec::new();
     if config.websockets {

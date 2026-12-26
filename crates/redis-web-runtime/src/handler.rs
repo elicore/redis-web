@@ -36,6 +36,11 @@ pub async fn handle_default_root(
     process_request(default_root, params, None, state, addr, headers).await
 }
 
+#[cfg(feature = "compat")]
+pub type CompatSessionHandle = Arc<crate::compat::CompatSessionManager>;
+#[cfg(not(feature = "compat"))]
+pub type CompatSessionHandle = ();
+
 /// Shared application state injected into HTTP and WebSocket handlers.
 ///
 /// `redis_pools` serves regular Redis command traffic, while `pubsub` owns separate
@@ -53,7 +58,7 @@ pub struct AppState {
     pub acl: Acl,
     pub pubsub: PubSubManager,
     /// Optional hiredis-compat session manager (mounted under `/__compat/*`).
-    pub compat_hiredis: Option<Arc<crate::compat::CompatSessionManager>>,
+    pub compat_hiredis: Option<CompatSessionHandle>,
     /// CORS policy used for cross-origin CSRF decisions.
     pub cors: CorsConfig,
     /// Resolved maximum request/payload size in bytes.

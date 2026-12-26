@@ -1,6 +1,8 @@
 mod support;
 
-use redis_web_core::config::{CompatHiRedisConfig, CorsConfig};
+#[cfg(feature = "compat")]
+use redis_web_core::config::CompatHiRedisConfig;
+use redis_web_core::config::CorsConfig;
 use reqwest::Client;
 use std::sync::Arc;
 use std::time::Duration;
@@ -465,6 +467,7 @@ async fn test_wildcard_cors_blocks_cross_origin_state_changes_even_with_header()
     );
 }
 
+#[cfg(feature = "compat")]
 #[tokio::test]
 async fn test_compat_state_changing_routes_reject_cross_origin() {
     let executor = Arc::new(ScriptedStubExecutor::new());

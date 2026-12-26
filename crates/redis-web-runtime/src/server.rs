@@ -7,8 +7,10 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
+#[cfg(feature = "compat")]
+use axum::routing::{delete, post};
 use axum::{
-    routing::{delete, get, options, post},
+    routing::{get, options},
     Router,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -35,7 +37,7 @@ pub struct ServerDependencies {
 
 pub struct RuntimeComponents {
     pub app_state: Arc<AppState>,
-    pub compat_hiredis: Option<Arc<crate::compat::CompatSessionManager>>,
+    pub compat_hiredis: Option<handler::CompatSessionHandle>,
 }
 
 /// Builds a server state and router from config and injected dependencies.
@@ -47,7 +49,7 @@ pub fn build_router_with_dependencies(
     dependencies: ServerDependencies,
     redis_pools: Arc<DatabasePoolRegistry>,
     pubsub_manager: PubSubManager,
-    compat_hiredis: Option<Arc<crate::compat::CompatSessionManager>>,
+    compat_hiredis: Option<handler::CompatSessionHandle>,
 ) -> Result<Router, ServerBuildError> {
     let components = build_runtime_with_dependencies(
         config,
@@ -64,7 +66,7 @@ pub fn build_runtime_with_dependencies(
     dependencies: ServerDependencies,
     redis_pools: Arc<DatabasePoolRegistry>,
     pubsub_manager: PubSubManager,
-    compat_hiredis: Option<Arc<crate::compat::CompatSessionManager>>,
+    compat_hiredis: Option<handler::CompatSessionHandle>,
 ) -> Result<RuntimeComponents, ServerBuildError> {
     let acl = acl::Acl::new(config.acl.clone()).map_err(ServerBuildError::Acl)?;
     let max_request_size = config
@@ -90,7 +92,6 @@ pub fn build_runtime_with_dependencies(
 
 pub fn build_router_from_components(config: &Config, components: RuntimeComponents) -> Router {
     let app_state = components.app_state;
-    let compat_hiredis = components.compat_hiredis;
 
     let mut app = Router::new()
         .route(
@@ -102,7 +103,8 @@ pub fn build_router_from_components(config: &Config, components: RuntimeComponen
         )
         .route("/SUBSCRIBE/{*channel}", get(pubsub::handle_subscribe));
 
-    if let Some(compat) = compat_hiredis {
+    #[cfg(feature = "compat")]
+    if let Some(compat) = components.compat_hiredis {
         let prefix = compat.settings().path_prefix.clone();
         let create_path = format!("{}/session", prefix);
         let delete_path = format!("{}/session/{{session_id}}", prefix);
@@ -120,6 +122,8 @@ pub fn build_router_from_components(config: &Config, components: RuntimeComponen
             .route(&stream_path, get(crate::compat::stream_raw))
             .route(&ws_path, get(crate::compat::ws_raw));
     }
+    #[cfg(not(feature = "compat"))]
+    let _ = components.compat_hiredis;
 
     if let Some(default_root) = config.default_root.clone() {
         app = app.route(
@@ -213,6 +217,14 @@ pub fn build_router(config: &Config) -> Result<Router, ServerBuildError> {
 }
 
 pub fn build_runtime(config: &Config) -> Result<RuntimeComponents, ServerBuildError> {
+    #[cfg(not(feature = "compat"))]
+    if matches!(
+        (config.transport_mode, config.compat_hiredis.as_ref()),
+        (TransportMode::Rest, Some(cfg)) if cfg.enabled
+    ) {
+        return Err(ServerBuildError::CompatFeatureDisabled);
+    }
+
     info!("Initializing Redis command pool");
     let redis_pool = redis::create_pool(config).map_err(ServerBuildError::RedisPool)?;
     let redis_pools = DatabasePoolRegistry::new(config.clone(), redis_pool);
@@ -222,6 +234,7 @@ pub fn build_runtime(config: &Config) -> Result<RuntimeComponents, ServerBuildEr
     let pubsub_client = redis::create_pubsub_client(config).map_err(ServerBuildError::PubSub)?;
     let pubsub_manager = pubsub::PubSubManager::new(pubsub_client);
 
+    #[cfg(feature = "compat")]
     let compat_hiredis = match (config.transport_mode, config.compat_hiredis.as_ref()) {
         (TransportMode::Rest, Some(cfg)) if cfg.enabled => {
             let manager = crate::compat::CompatSessionManager::new(config)
@@ -230,6 +243,8 @@ pub fn build_runtime(config: &Config) -> Result<RuntimeComponents, ServerBuildEr
         }
         _ => None,
     };
+    #[cfg(not(feature = "compat"))]
+    let compat_hiredis = None;
 
     let dependencies = ServerDependencies {
         request_parser: Arc::new(WebdisRequestParser),
@@ -318,7 +333,9 @@ pub async fn serve_with_listener(
 pub enum ServerBuildError {
     RedisPool(redis::RedisCreatePoolError),
     PubSub(::redis::RedisError),
+    #[cfg(feature = "compat")]
     Compat(::redis::RedisError),
+    CompatFeatureDisabled,
     Acl(redis_web_core::acl::AclError),
 }
 
@@ -329,15 +346,43 @@ impl std::fmt::Display for ServerBuildError {
             ServerBuildError::PubSub(error) => {
                 write!(f, "failed to create Redis pub/sub client: {error}")
             }
+            #[cfg(feature = "compat")]
             ServerBuildError::Compat(error) => {
                 write!(
                     f,
                     "failed to create hiredis-compat session manager: {error}"
                 )
             }
+            ServerBuildError::CompatFeatureDisabled => write!(
+                f,
+                "compat_hiredis is enabled but this redis-web build was compiled without the `compat` feature"
+            ),
             ServerBuildError::Acl(error) => write!(f, "invalid ACL configuration: {error}"),
         }
     }
 }
 
 impl std::error::Error for ServerBuildError {}
+
+#[cfg(all(test, not(feature = "compat")))]
+mod tests {
+    use super::*;
+    use redis_web_core::config::CompatHiRedisConfig;
+
+    #[test]
+    fn compat_config_fails_clearly_when_feature_disabled() {
+        let mut config = Config::default();
+        config.transport_mode = TransportMode::Rest;
+        config.compat_hiredis = Some(CompatHiRedisConfig {
+            enabled: true,
+            ..CompatHiRedisConfig::default()
+        });
+
+        let error = match build_runtime(&config) {
+            Ok(_) => panic!("enabled compat_hiredis must fail without the compat feature"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, ServerBuildError::CompatFeatureDisabled));
+        assert!(error.to_string().contains("`compat` feature"));
+    }
+}

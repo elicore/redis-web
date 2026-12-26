@@ -80,6 +80,12 @@ jobs:
       - name: Sanity build
         run: cargo build --workspace
 
+      - name: Check default redis-web surface
+        run: ./scripts/check-default-surface.sh
+
+      - name: Check all features
+        run: cargo check --workspace --all-targets --all-features
+
   pr-rust-tests:
     name: pr rust tests
     runs-on: ubuntu-latest
@@ -128,8 +134,8 @@ jobs:
 
       - name: Run Rust tests
         run: |
-          cargo test --workspace --lib
-          cargo test -p redis-web \
+          cargo test --workspace --lib --all-features
+          cargo test -p redis-web --features compat \
             --test config_test \
             --test handler_test \
             --test functional_interface_mapping_test \
@@ -203,14 +209,14 @@ jobs:
         run: cargo build --release --workspace
 
       - name: Compile test binaries (regression guard)
-        run: cargo test --release -p redis-web --tests --no-run
+        run: cargo test --release -p redis-web --tests --all-features --no-run
 
       - name: Run unit tests
-        run: cargo test --release --workspace --lib
+        run: cargo test --release --workspace --lib --all-features
 
       - name: Run functional tests
         run: |
-          cargo test --release -p redis-web \
+          cargo test --release -p redis-web --features compat \
             --test config_test \
             --test handler_test \
             --test functional_interface_mapping_test \
@@ -220,7 +226,7 @@ jobs:
       - name: Run integration tests
         if: ${{ github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.run_integration == 'true') }}
         run: |
-          cargo test --release -p redis-web \
+          cargo test --release -p redis-web --features compat \
             --test integration_process_boot_test \
             --test integration_redis_http_test \
             --test integration_redis_pubsub_test \
@@ -295,14 +301,14 @@ jobs:
         run: cargo build --release --workspace
 
       - name: Compile test binaries (regression guard)
-        run: cargo test --release -p redis-web --tests --no-run
+        run: cargo test --release -p redis-web --tests --all-features --no-run
 
       - name: Run unit tests
-        run: cargo test --release --workspace --lib
+        run: cargo test --release --workspace --lib --all-features
 
       - name: Run functional tests
         run: |
-          cargo test --release -p redis-web \
+          cargo test --release -p redis-web --features compat \
             --test config_test \
             --test handler_test \
             --test functional_interface_mapping_test \
@@ -312,7 +318,7 @@ jobs:
       - name: Run integration tests
         if: ${{ github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.run_integration == 'true') }}
         run: |
-          cargo test --release -p redis-web \
+          cargo test --release -p redis-web --features compat \
             --test integration_process_boot_test \
             --test integration_redis_http_test \
             --test integration_redis_pubsub_test \

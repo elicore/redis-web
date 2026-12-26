@@ -1,3 +1,5 @@
+#![cfg(feature = "grpc")]
+
 mod support;
 
 use base64::{engine::general_purpose, Engine as _};

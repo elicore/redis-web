@@ -1,3 +1,5 @@
+#![cfg(feature = "compat")]
+
 mod support;
 
 use reqwest::Client;

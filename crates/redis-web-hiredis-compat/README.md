@@ -12,11 +12,15 @@ Current status:
   `make compat_redispy_test` and runtime matrix targets.
 
 Build source selection:
-- `build.rs` prefers the pinned submodule source tree at
-  `subprojects/redispy-hiredis-compat/vendor/hiredis-py/vendor/hiredis`.
-- If that tree is not available, it falls back to
-  `crates/redis-web-hiredis-compat/vendor/hiredis`.
-- Override source selection with `REDIS_WEB_HIREDIS_SRC_DIR=/absolute/path`.
+- `build.rs` requires exactly one candidate source tree by default:
+  `subprojects/redispy-hiredis-compat/vendor/hiredis-py/vendor/hiredis`
+  (submodule) or `crates/redis-web-hiredis-compat/vendor/hiredis` (vendored).
+- Zero candidates or both candidates present fail the build with a clear error;
+  the build never picks a source implicitly from ambiguous checkout state.
+- `REDIS_WEB_HIREDIS_SRC_DIR=/absolute/path` explicitly selects a source tree
+  instead of the default candidates and fails if that tree lacks `hiredis.c`.
+- The build warns with the resolved origin, path, and deterministic content
+  digest of the selected tree.
 
 Headers:
 - `include/hiredis/hiredis.h`

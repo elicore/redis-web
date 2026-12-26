@@ -69,7 +69,7 @@ Run and debug:
 ```bash
 cargo run -p redis-web --bin redis-web -- redis-web.min.json
 cargo run -p redis-web --release --bin redis-web -- redis-web.json
-cargo run -p redis-web --bin redis-web-grpc -- docs/examples/config/redis-web.grpc.json
+cargo run -p redis-web --features grpc --bin redis-web-grpc -- docs/examples/config/redis-web.grpc.json
 cargo run -p redis-web -- --write-default-config --config ./redis-web.generated.json
 ./scripts/start-redis-web.sh --mode dev
 ./scripts/start-redis-web.sh --mode run --tag redis-web:dev --config redis-web.json

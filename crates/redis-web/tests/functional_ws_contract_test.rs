@@ -63,8 +63,7 @@ async fn test_raw_ws_rejects_oversized_buffer_and_closes() {
         Some(Ok(Message::Close(Some(frame)))) => {
             assert_eq!(u16::from(frame.code), 1009);
         }
-        Some(Err(_)) => {}
-        other => panic!("expected close frame or transport error, got: {other:?}"),
+        other => panic!("expected close frame with code 1009, got: {other:?}"),
     }
 
     let ended = tokio::time::timeout(Duration::from_secs(2), ws_stream.next()).await;

@@ -72,7 +72,7 @@ impl proto::redis_gateway_server::RedisGateway for RedisGatewayService {
                 let item = match item {
                     Ok(item) => item,
                     Err(status) => {
-                        let _ = tx.send(Err(status)).await;
+                        let _ = tx.send(Err(map_decode_limit_status(status))).await;
                         break;
                     }
                 };
@@ -272,8 +272,21 @@ pub async fn serve_with_listener(
     Ok(())
 }
 
+fn map_decode_limit_status(status: Status) -> Status {
+    if status.code() == tonic::Code::OutOfRange {
+        Status::resource_exhausted(status.message().to_string())
+    } else {
+        status
+    }
+}
+
 /// Maps tonic's oversized inbound message error (OutOfRange) to the gRPC
 /// `RESOURCE_EXHAUSTED` status required for configured message limits.
+///
+/// Tonic reports unary decode limit failures directly as a trailers-only
+/// response before the handler runs, so this layer rewrites that status code.
+/// Streaming decode failures are mapped where the response stream observes the
+/// decode error in `execute_stream`.
 #[derive(Clone)]
 struct GrpcDecodeLimitStatusLayer;
 
@@ -317,17 +330,7 @@ where
                 .headers()
                 .get("grpc-status")
                 .and_then(|value| value.to_str().ok())
-                == Some("11")
-                && response
-                    .headers()
-                    .get("grpc-message")
-                    .and_then(|value| value.to_str().ok())
-                    .is_some_and(|message| {
-                        let message = message.to_ascii_lowercase();
-                        message.contains("decoded")
-                            && message.contains("length")
-                            && message.contains("large")
-                    });
+                == Some("11");
             if is_decode_limit {
                 response
                     .headers_mut()

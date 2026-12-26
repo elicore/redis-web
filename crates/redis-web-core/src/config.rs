@@ -221,6 +221,16 @@ impl Config {
 
         let mut config: Self = loader.try_deserialize()?;
         config.apply_legacy_aliases();
+        if config.http_request_timeout_sec == Some(0) {
+            return Err(ConfigError::Message(
+                "http_request_timeout_sec must be at least 1".to_string(),
+            ));
+        }
+        if config.http_header_read_timeout_sec == Some(0) {
+            return Err(ConfigError::Message(
+                "http_header_read_timeout_sec must be at least 1".to_string(),
+            ));
+        }
         crate::acl::Acl::new(config.acl.clone())
             .map_err(|e| ConfigError::Message(format!("invalid ACL configuration: {e}")))?;
         Ok(config)

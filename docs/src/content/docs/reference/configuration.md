@@ -187,12 +187,14 @@ Practical guidance:
   is inherited by gRPC decoding limits when `max_decoding_message_size` is
   unset. Requests exceeding the HTTP limit return `413 Payload Too Large`;
   WebSocket connections exceeding the buffer cap are closed with code `1009`.
-- `http_request_timeout_sec` (default `30`): maximum time to produce a response
-  before returning `408 Request Timeout`. This prevents slow/trickled request
-  bodies from holding handler resources indefinitely.
-- `http_header_read_timeout_sec` (default `10`): maximum time allowed to read
-  complete HTTP request headers; slow header senders have their connection
-  closed.
+- `http_request_timeout_sec` (minimum `1`, default `30`): maximum time to
+  produce a response before returning `408 Request Timeout`. This prevents
+  slow/trickled request bodies from holding handler resources indefinitely.
+- `http_header_read_timeout_sec` (minimum `1`, default `10`): maximum time
+  allowed to read complete HTTP request headers; slow header senders have their
+  connection closed. This hyper setting also bounds idle HTTP/1.1 keep-alive
+  connections while waiting for the next request, so idle keep-alive
+  connections are closed after about 10 seconds by default.
 
 ## HTTP Security and CORS
 

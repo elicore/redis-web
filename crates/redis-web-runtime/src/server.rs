@@ -278,17 +278,18 @@ pub async fn serve_with_listener(
     loop {
         let (stream, remote_addr) = match listener.accept().await {
             Ok(accepted) => accepted,
-            Err(err)
-                if matches!(
+            Err(err) => {
+                if !matches!(
                     err.kind(),
                     std::io::ErrorKind::ConnectionRefused
                         | std::io::ErrorKind::ConnectionAborted
                         | std::io::ErrorKind::ConnectionReset
-                ) =>
-            {
+                ) {
+                    error!("accept error: {err}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
                 continue;
             }
-            Err(err) => return Err(err),
         };
 
         let io = TokioIo::new(stream);

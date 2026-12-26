@@ -179,6 +179,15 @@ fn test_default_document_generation() {
         Some(DEFAULT_HTTP_MAX_REQUEST_SIZE as u64)
     );
     assert_eq!(
+        obj.get("http_request_timeout_sec").and_then(|v| v.as_u64()),
+        Some(DEFAULT_HTTP_REQUEST_TIMEOUT_SECS)
+    );
+    assert_eq!(
+        obj.get("http_header_read_timeout_sec")
+            .and_then(|v| v.as_u64()),
+        Some(DEFAULT_HTTP_HEADER_READ_TIMEOUT_SECS)
+    );
+    assert_eq!(
         obj.get("verbosity").and_then(|v| v.as_u64()),
         Some(DEFAULT_VERBOSITY as u64)
     );
@@ -500,6 +509,18 @@ fn test_cors_config_parses_and_defaults_empty() {
         config.cors.expect("cors should parse").allowed_origins,
         vec!["https://app.example".to_string()]
     );
+}
+
+#[test]
+fn test_http_timeouts_reject_zero() {
+    for key in ["http_request_timeout_sec", "http_header_read_timeout_sec"] {
+        let err = Config::from_value(json!({ key: 0 }))
+            .expect_err("zero timeout should be rejected to match schema minimum 1");
+        assert!(
+            err.to_string().contains(key),
+            "error should name the invalid key, got: {err}"
+        );
+    }
 }
 
 #[test]

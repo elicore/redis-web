@@ -274,6 +274,11 @@ allow specific commands or authenticated clients:
 ]
 ```
 
+The same ACL engine also authorizes non-command transport actions. Compat session
+create/delete check the synthetic `SESSION` action, and compat stream/websocket
+endpoints check `SUBSCRIBE`. Allowlist policies that restrict Redis commands to a
+finite list must include `SESSION`/`SUBSCRIBE` when those compat endpoints are enabled.
+
 With no `acl` section, all commands are allowed for backward compatibility.
 
 ### Troubleshooting map

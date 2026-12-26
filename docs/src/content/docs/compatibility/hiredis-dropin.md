@@ -56,13 +56,16 @@ Omit the section entirely to keep the default HTTP surface lean.
     "path_prefix": "/__compat",
     "session_ttl_sec": 300,
     "max_sessions": 1024,
-    "max_pipeline_commands": 256
+    "max_pipeline_commands": 256,
+    "max_session_creates_per_minute": 60
   }
 }
 ```
 
 ## Operational notes
 
+- `max_session_creates_per_minute` rate-limits session creation per client IP; excess attempts return `429`.
+- ACL checks gate compat session create/delete with the `SESSION` action and stream/websocket endpoints with `SUBSCRIBE`.
 - `REDIS_WEB_COMPAT_MUTE_HTTP_PUBSUB_WARNING=1` disables the one-time warning when a session falls back to HTTP stream mode for pub/sub flows.
 
 ## ABI build lifecycle

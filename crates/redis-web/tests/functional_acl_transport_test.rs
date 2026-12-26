@@ -241,7 +241,40 @@ async fn test_compat_session_endpoints_require_acl_auth() {
         .unwrap();
     assert_eq!(delete.status(), reqwest::StatusCode::FORBIDDEN);
 
+    let ws = connect_async(format!("ws://{}/__compat/ws/missing", server.addr)).await;
+    let response = match ws {
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => response,
+        other => panic!("expected HTTP error for unauthenticated compat websocket, got {other:?}"),
+    };
+    assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+
     let auth = basic_auth_header("user", "password");
+    let create_allowed = client
+        .post(format!("http://{}/__compat/session", server.addr))
+        .header("authorization", &auth)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            create_allowed.status(),
+            reqwest::StatusCode::CREATED | reqwest::StatusCode::SERVICE_UNAVAILABLE
+        ),
+        "authenticated create should pass ACL and only fail if Redis is unavailable; got {:?}",
+        create_allowed.status()
+    );
+
+    let stream_allowed = client
+        .get(format!(
+            "http://{}/__compat/stream/missing.raw",
+            server.addr
+        ))
+        .header("authorization", &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream_allowed.status(), reqwest::StatusCode::NOT_FOUND);
+
     let delete_allowed = client
         .delete(format!("http://{}/__compat/session/missing", server.addr))
         .header("authorization", auth)

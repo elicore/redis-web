@@ -112,7 +112,7 @@
     },
     "acl": {
       "type": "array",
-      "description": "Ordered list of ACL rules evaluated from top to bottom. When present, clients must match at least one rule to be allowed; a matching rule allows commands unless disabled. Use a catch-all disabled [\"*\"] rule first, followed by explicit allow rules, for an allowlist.",
+      "description": "Ordered list of ACL rules evaluated from top to bottom. When present, clients must match at least one rule to be allowed; a matching rule allows commands and transport actions unless disabled. Besides Redis command names, compat session create/delete check the synthetic \"SESSION\" action and compat stream/websocket endpoints check \"SUBSCRIBE\". Use a catch-all disabled [\"*\"] rule first, followed by explicit allow rules, for an allowlist.",
       "items": {
         "$ref": "#/$defs/aclRule"
       }
@@ -155,12 +155,12 @@
   "$defs": {
     "aclRule": {
       "type": "object",
-      "description": "ACL rule that allows commands for clients matching its HTTP auth and/or IP address, subject to its disabled/enabled command lists.",
+      "description": "ACL rule that allows commands for clients matching its HTTP auth and/or IP address, subject to its disabled/enabled lists. Entries are Redis command names or synthetic transport actions (\"SESSION\" for compat session create/delete, \"SUBSCRIBE\" for compat stream/websocket endpoints).",
       "additionalProperties": false,
       "properties": {
         "disabled": {
           "type": "array",
-          "description": "Redis commands disabled for clients matching this rule.",
+          "description": "Redis commands or transport actions disabled for clients matching this rule.",
           "items": {
             "type": "string",
             "minLength": 1
@@ -169,7 +169,7 @@
         },
         "enabled": {
           "type": "array",
-          "description": "Redis commands enabled for clients matching this rule; supersedes disabled entries in earlier or current matching rules.",
+          "description": "Redis commands or transport actions enabled for clients matching this rule; supersedes disabled entries in earlier or current matching rules.",
           "items": {
             "type": "string",
             "minLength": 1

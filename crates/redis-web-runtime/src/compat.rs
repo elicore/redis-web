@@ -722,6 +722,10 @@ pub async fn ws_raw(
         return with_cors((StatusCode::NOT_FOUND, Body::from("compat disabled")).into_response());
     };
 
+    if !session_endpoint_allowed(&state, addr, &headers, "SUBSCRIBE") {
+        return forbidden_response();
+    }
+
     let Some(session) = manager.get_session(&session_id).await else {
         return with_cors((StatusCode::NOT_FOUND, Body::from("session not found")).into_response());
     };
@@ -827,9 +831,11 @@ fn is_command_allowed(
     }
 
     let command_name = String::from_utf8_lossy(&args[0]);
-    state
-        .acl
-        .check(addr.ip(), command_name.as_ref(), auth_header)
+    let auth = AuthContext {
+        client_ip: Some(addr.ip()),
+        authorization: auth_header.map(str::to_string),
+    };
+    state.acl.check_auth(&auth, command_name.as_ref())
 }
 
 fn extract_auth_header(headers: &HeaderMap) -> Option<String> {
@@ -896,4 +902,29 @@ fn with_cors(mut response: Response) -> Response {
         .headers_mut()
         .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn session_create_rate_limit_is_per_ip() {
+        let mut config = Config::default();
+        config.compat_hiredis = Some(CompatHiRedisConfig {
+            enabled: true,
+            path_prefix: "/__compat".to_string(),
+            session_ttl_sec: 300,
+            max_sessions: 4,
+            max_pipeline_commands: 4,
+            max_session_creates_per_minute: 1,
+        });
+        let manager = CompatSessionManager::new(&config).unwrap();
+        let first_ip = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        let second_ip = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 2));
+
+        assert!(manager.record_create_attempt(first_ip).await);
+        assert!(!manager.record_create_attempt(first_ip).await);
+        assert!(manager.record_create_attempt(second_ip).await);
+    }
 }

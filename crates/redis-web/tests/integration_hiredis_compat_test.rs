@@ -18,16 +18,24 @@ fn resp_command(parts: &[&str]) -> Vec<u8> {
 }
 
 async fn create_compat_session(client: &Client, port: u16) -> serde_json::Value {
+    create_compat_session_with_auth(client, port, None).await
+}
+
+async fn create_compat_session_with_auth(
+    client: &Client,
+    port: u16,
+    authorization: Option<&str>,
+) -> serde_json::Value {
     let mut last_status = None;
     let mut last_body = None;
     let mut delay = Duration::from_millis(100);
 
     for _ in 0..20 {
-        let resp = client
-            .post(format!("http://127.0.0.1:{port}/__compat/session"))
-            .send()
-            .await
-            .expect("create session request failed");
+        let mut request = client.post(format!("http://127.0.0.1:{port}/__compat/session"));
+        if let Some(authorization) = authorization {
+            request = request.header("authorization", authorization);
+        }
+        let resp = request.send().await.expect("create session request failed");
 
         let status = resp.status();
         let body_bytes = resp.bytes().await.expect("create body read failed");
@@ -322,7 +330,16 @@ async fn test_compat_forbidden_command_and_auth() {
     let server = spawn_server_with_compat_config(config).await;
     let client = Client::new();
 
-    let body = create_compat_session(&client, server.port).await;
+    let unauthenticated = client
+        .post(format!("http://127.0.0.1:{}/__compat/session", server.port))
+        .send()
+        .await
+        .expect("unauthenticated create request failed");
+    assert_eq!(unauthenticated.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let body =
+        create_compat_session_with_auth(&client, server.port, Some("Basic dXNlcjpwYXNzd29yZA=="))
+            .await;
     let compat_id = body["id"].as_str().expect("id missing").to_string();
 
     let blocked = client

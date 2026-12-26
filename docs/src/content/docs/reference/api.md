@@ -221,6 +221,10 @@ Behavior notes:
   Exceeding this returns HTTP `400` with `-ERR Pipelined command limit exceeded`.
 - `max_sessions` caps total concurrent active sessions. Requests returning `429` include:
   `{"error":"compat session limit reached"}`.
+- `max_session_creates_per_minute` caps session create attempts per client IP; excess
+  requests return `429` with `{"error":"compat session rate limit exceeded"}`.
+- Session create/delete ACL checks use the `SESSION` action; stream and websocket
+  endpoints use `SUBSCRIBE`.
 - Idle sessions are evicted on request-driven access checks once
   `session_ttl_sec` elapsed since last command interaction.
 - `DELETE /__compat/session/{session_id}` returns `204` for successful cleanup and

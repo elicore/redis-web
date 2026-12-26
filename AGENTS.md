@@ -202,7 +202,6 @@ CI workflow:
   compat build helpers when OpenSSL is not discoverable via `pkg-config`.
 - Helper scripts expose a few operator hooks such as `CONFIG` in `start-redis-web.sh` and
   `HOST` / `PORT` in the hiredis benchmark workflow.
-
 - Cargo features: `redis-web` and `redis-web-runtime` default to the REST/WS surface only.
   Enable `compat` for `/__compat/*` hiredis sessions and `grpc` for the tonic gateway and
   `redis-web-grpc` binary; `redis-web-bench` enables `grpc`. CI verifies the default surface

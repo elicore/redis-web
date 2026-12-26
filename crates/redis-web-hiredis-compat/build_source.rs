@@ -69,6 +69,14 @@ pub fn candidate_source_dirs(manifest_dir: &Path) -> [(&'static str, PathBuf); 2
     ]
 }
 
+pub fn existing_candidate_source_dirs(manifest_dir: &Path) -> Vec<PathBuf> {
+    candidate_source_dirs(manifest_dir)
+        .into_iter()
+        .map(|(_, path)| path)
+        .filter(|path| path.exists())
+        .collect()
+}
+
 pub fn resolve_hiredis_source(
     manifest_dir: &Path,
     override_dir: Option<&Path>,

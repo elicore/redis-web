@@ -1,7 +1,9 @@
 #[path = "../build_source.rs"]
 mod build_source;
 
-use build_source::{resolve_hiredis_source, source_digest, ResolveError};
+use build_source::{
+    existing_candidate_source_dirs, resolve_hiredis_source, source_digest, ResolveError,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -146,6 +148,29 @@ fn explicit_override_is_exclusive_and_must_exist() {
     assert!(matches!(error, ResolveError::OverrideMissing { .. }));
     assert!(error.to_string().contains("REDIS_WEB_HIREDIS_SRC_DIR"));
     assert!(error.to_string().contains("missing-hiredis"));
+}
+
+#[test]
+fn watched_candidates_skip_missing_paths() {
+    let checkout = TempCheckout::new("watch-existing");
+    checkout.copy_checked_in_vendor_to(&checkout.vendored_dir());
+
+    let watched = existing_candidate_source_dirs(&checkout.manifest_dir());
+    assert_eq!(watched.len(), 1);
+    assert_eq!(
+        watched[0].canonicalize().expect("canonical watched path"),
+        checkout
+            .vendored_dir()
+            .canonicalize()
+            .expect("canonical vendor path")
+    );
+    assert!(
+        !watched.contains(&checkout.submodule_dir()),
+        "missing submodule candidate must not be watched or Cargo marks every build dirty"
+    );
+
+    let empty = TempCheckout::new("watch-empty");
+    assert!(existing_candidate_source_dirs(&empty.manifest_dir()).is_empty());
 }
 
 #[test]

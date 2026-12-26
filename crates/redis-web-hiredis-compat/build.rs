@@ -4,18 +4,20 @@ use std::path::PathBuf;
 #[path = "build_source.rs"]
 mod build_source;
 
-use build_source::{candidate_source_dirs, resolve_hiredis_source, source_digest};
+use build_source::{existing_candidate_source_dirs, resolve_hiredis_source, source_digest};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=REDIS_WEB_HIREDIS_SRC_DIR");
     println!("cargo:rerun-if-changed=build_source.rs");
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    for (_, candidate) in candidate_source_dirs(&manifest_dir) {
+    for candidate in existing_candidate_source_dirs(&manifest_dir) {
         println!("cargo:rerun-if-changed={}", candidate.display());
     }
     let override_dir = env::var_os("REDIS_WEB_HIREDIS_SRC_DIR").map(PathBuf::from);
     if let Some(override_path) = &override_dir {
-        println!("cargo:rerun-if-changed={}", override_path.display());
+        if override_path.exists() {
+            println!("cargo:rerun-if-changed={}", override_path.display());
+        }
     }
     let resolved = resolve_hiredis_source(&manifest_dir, override_dir.as_deref())
         .unwrap_or_else(|error| panic!("{error}"));

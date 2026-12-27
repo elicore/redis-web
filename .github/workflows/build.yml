@@ -234,6 +234,7 @@ jobs:
         if: ${{ github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.run_integration == 'true') }}
         run: |
           cargo test --release -p redis-web --features compat \
+            --test harness_test \
             --test integration_process_boot_test \
             --test integration_redis_http_test \
             --test integration_redis_pubsub_test \
@@ -329,6 +330,7 @@ jobs:
         if: ${{ github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.run_integration == 'true') }}
         run: |
           cargo test --release -p redis-web --features compat \
+            --test harness_test \
             --test integration_process_boot_test \
             --test integration_redis_http_test \
             --test integration_redis_pubsub_test \

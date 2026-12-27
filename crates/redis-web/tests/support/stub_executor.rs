@@ -76,6 +76,9 @@ impl CommandExecutor for ScriptedStubExecutor {
                         .unwrap_or_default();
                     Ok(redis::Value::Int(value.len() as i64))
                 }
+                "LRANGE" => Ok(redis::Value::Array(vec![redis::Value::BulkString(
+                    b"item".to_vec(),
+                )])),
                 _ => Ok(redis::Value::SimpleString("OK".to_string())),
             }
         })

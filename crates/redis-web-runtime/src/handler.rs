@@ -227,7 +227,7 @@ async fn process_request(
                 );
             }
         }
-    } else if parsed.jsonp_callback.is_none() && is_success {
+    } else if parsed.jsonp_callback.is_none() && is_success && response.status() == StatusCode::OK {
         // Extension-derived content types override the success formatter's default
         // `text/plain` (e.g. `.png` => `image/png`), but never touch error responses
         // (e.g. JSON ACL/cross-origin errors) or JSONP content types.

@@ -610,7 +610,41 @@ async fn test_png_extension_content_type_on_success_and_json_error_unchanged() {
         .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     assert_eq!(resp.headers()[reqwest::header::CONTENT_TYPE], "image/png");
+    let etag = resp
+        .headers()
+        .get(reqwest::header::ETAG)
+        .expect("png response should include an ETag")
+        .clone();
     assert_eq!(resp.bytes().await.unwrap().as_ref(), png_bytes.as_slice());
+
+    let not_modified = client
+        .get(format!("http://{}/GET/logo.png", server.addr))
+        .header(reqwest::header::IF_NONE_MATCH, etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(not_modified.status(), reqwest::StatusCode::NOT_MODIFIED);
+    assert!(
+        not_modified
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .is_none(),
+        "304 responses must not receive an extension-derived image/png content type"
+    );
+
+    let non_string = client
+        .get(format!("http://{}/LRANGE/logo.png", server.addr))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        non_string.status(),
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        non_string.headers()[reqwest::header::CONTENT_TYPE],
+        "application/json"
+    );
 
     let override_resp = client
         .get(format!(

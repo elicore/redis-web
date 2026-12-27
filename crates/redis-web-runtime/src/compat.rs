@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use futures::{SinkExt, StreamExt};
 use redis::aio::MultiplexedConnection;
 use redis::Value;
-use redis_web_core::config::{CompatHiRedisConfig, Config};
+use redis_web_core::config::Config;
 use redis_web_core::interfaces::{
     AuthContext, CommandExecutor, ExecutableCommand, ExecutionFuture,
 };
@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
-use tracing::warn;
+use tracing::{debug, warn};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -36,10 +36,7 @@ pub struct CompatSessionSettings {
 
 impl CompatSessionSettings {
     pub fn from_config(config: &Config) -> Self {
-        let cfg = config
-            .compat_hiredis
-            .clone()
-            .unwrap_or_else(CompatHiRedisConfig::default);
+        let cfg = config.compat_hiredis.clone().unwrap_or_default();
         let path_prefix = normalize_prefix(&cfg.path_prefix);
         Self {
             enabled: cfg.enabled,
@@ -346,8 +343,11 @@ impl CompatSession {
             let mut pubsub = match client.get_async_pubsub().await {
                 Ok(pubsub) => pubsub,
                 Err(error) => {
-                    let _ = push_tx
-                        .send(format!("-ERR pubsub init failed: {}\r\n", error).into_bytes());
+                    broadcast_to_compat_clients(
+                        &push_tx,
+                        format!("-ERR pubsub init failed: {}\r\n", error).into_bytes(),
+                        "pubsub_init_failed",
+                    );
                     return;
                 }
             };
@@ -365,7 +365,12 @@ impl CompatSession {
                         cmd.args,
                     )
                     .await;
-                    let _ = cmd.responder.send(result);
+                    if let Err(error) = cmd.responder.send(result) {
+                        debug!(
+                            error = ?error,
+                            "Dropping compat pub/sub response: requester closed"
+                        );
+                    }
                 }
 
                 {
@@ -391,10 +396,14 @@ impl CompatSession {
                                     Value::BulkString(payload),
                                 ]))
                             };
-                            let _ = push_tx.send(frame);
+                            broadcast_to_compat_clients(&push_tx, frame, "pubsub_message");
                         }
                         Ok(None) => {
-                            let _ = push_tx.send(b"-ERR pubsub stream ended\r\n".to_vec());
+                            broadcast_to_compat_clients(
+                                &push_tx,
+                                b"-ERR pubsub stream ended\r\n".to_vec(),
+                                "pubsub_stream_ended",
+                            );
                             return;
                         }
                         Err(_) => {
@@ -437,6 +446,24 @@ fn pipeline_error_to_resp(error: CommandPipelineError) -> Vec<u8> {
     match error {
         CommandPipelineError::Forbidden => b"-ERR forbidden\r\n".to_vec(),
         CommandPipelineError::Execution(error) => format!("-ERR {}\r\n", error).into_bytes(),
+    }
+}
+
+fn broadcast_to_compat_clients(
+    push_tx: &broadcast::Sender<Vec<u8>>,
+    frame: Vec<u8>,
+    event: &'static str,
+) -> bool {
+    match push_tx.send(frame) {
+        Ok(_) => true,
+        Err(error) => {
+            debug!(
+                event,
+                error = ?error,
+                "Dropping compat pub/sub frame: no active subscribers"
+            );
+            false
+        }
     }
 }
 
@@ -741,11 +768,12 @@ pub async fn stream_raw(
         }
     };
 
-    let response = Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/plain")
-        .body(Body::from_stream(stream))
-        .unwrap();
+    let mut response = Response::new(Body::from_stream(stream));
+    *response.status_mut() = StatusCode::OK;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("text/plain"),
+    );
 
     with_cors(response)
 }
@@ -840,9 +868,16 @@ async fn handle_ws(
                 }
                 ParsedCommand::NeedMore => break,
                 ParsedCommand::Invalid => {
-                    let _ = tx
+                    if let Err(error) = tx
                         .send(Message::Binary(b"-ERR Invalid RESP\r\n".to_vec().into()))
-                        .await;
+                        .await
+                    {
+                        debug!(
+                            error = ?error,
+                            "Dropping compat WebSocket error frame: receiver closed"
+                        );
+                        return;
+                    }
                     buffer.clear();
                     break;
                 }
@@ -913,6 +948,7 @@ fn with_cors(response: Response) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use redis_web_core::config::CompatHiRedisConfig;
 
     #[tokio::test]
     async fn session_create_rate_limit_is_per_ip() {
@@ -955,5 +991,46 @@ mod tests {
         assert!(is_pubsub_control("subscribe"));
         assert!(is_pubsub_control("PUNSUBSCRIBE"));
         assert!(!is_pubsub_control("GET"));
+    }
+
+    #[test]
+    fn dropped_compat_subscriber_is_logged() {
+        use std::io::Write;
+        use std::sync::Mutex;
+
+        #[derive(Clone, Default)]
+        struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+        impl Write for LogBuffer {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (push_tx, push_rx) = broadcast::channel(4);
+        drop(push_rx);
+        let buffer = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer({
+                let buffer = buffer.clone();
+                move || buffer.clone()
+            })
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let delivered = broadcast_to_compat_clients(&push_tx, b"frame".to_vec(), "test_event");
+        drop(_guard);
+
+        assert!(!delivered);
+        let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.contains("test_event") && logs.contains("no active subscribers"),
+            "expected dropped compat frame debug log, got: {logs}"
+        );
     }
 }

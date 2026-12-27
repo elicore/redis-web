@@ -146,12 +146,7 @@ fn parse_ip_or_cidr(value: &str) -> Result<ipnet::IpNet, AclError> {
         return Ok(net);
     }
     match value.parse::<IpAddr>() {
-        Ok(IpAddr::V4(v4)) => Ok(ipnet::IpNet::V4(
-            ipnet::Ipv4Net::new(v4, 32).expect("32 is a valid IPv4 prefix"),
-        )),
-        Ok(IpAddr::V6(v6)) => Ok(ipnet::IpNet::V6(
-            ipnet::Ipv6Net::new(v6, 128).expect("128 is a valid IPv6 prefix"),
-        )),
+        Ok(addr) => Ok(ipnet::IpNet::from(addr)),
         Err(_) => Err(AclError::InvalidIpOrCidr(value.to_string())),
     }
 }

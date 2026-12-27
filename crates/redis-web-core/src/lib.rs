@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 //! redis-web core modules.
 //!
 //! Shared protocol, parsing, formatting, config, and ACL primitives used by

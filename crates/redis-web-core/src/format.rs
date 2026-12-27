@@ -80,15 +80,14 @@ pub fn json_value_response(
     jsonp_callback: Option<&str>,
 ) -> Response {
     if let Some(cb) = jsonp_callback {
-        let body = format!("{}({})", cb, payload.to_string());
-        Response::builder()
-            .status(status)
-            .header(
-                header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )
-            .body(Body::from(body))
-            .unwrap()
+        let body = format!("{}({})", cb, payload);
+        let mut response = Response::new(Body::from(body));
+        *response.status_mut() = status;
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/javascript; charset=utf-8"),
+        );
+        response
     } else {
         (status, Json(payload)).into_response()
     }
@@ -189,10 +188,11 @@ impl OutputFormat {
                     }
                     _ => value.to_string(),
                 };
-                Response::builder()
-                    .header(header::CONTENT_TYPE, "text/plain")
-                    .body(Body::from(body))
-                    .unwrap()
+                let mut response = Response::new(Body::from(body));
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+                response
             }
             // `Text` responses are built from the raw Redis reply bytes in the handler.
             OutputFormat::Text => (
@@ -270,6 +270,23 @@ mod tests {
                 "{invalid:?} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn raw_and_jsonp_responses_keep_status_and_content_type() {
+        let raw = OutputFormat::Raw.format_response("GET", Value::String("ok".to_string()), None);
+        assert_eq!(raw.status(), StatusCode::OK);
+        assert_eq!(
+            raw.headers()[header::CONTENT_TYPE],
+            HeaderValue::from_static("text/plain")
+        );
+
+        let jsonp = json_value_response(StatusCode::CREATED, json!({"a": 1}), Some("cb"));
+        assert_eq!(jsonp.status(), StatusCode::CREATED);
+        assert_eq!(
+            jsonp.headers()[header::CONTENT_TYPE],
+            HeaderValue::from_static("application/javascript; charset=utf-8")
+        );
     }
 
     #[test]

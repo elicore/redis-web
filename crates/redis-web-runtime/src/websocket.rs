@@ -15,9 +15,20 @@ use redis_web_core::resp::{self, ParsedCommand};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::mpsc;
+use tracing::debug;
 
 fn ws_auth_context(addr: SocketAddr, headers: &HeaderMap) -> AuthContext {
     auth_context_from_headers(Some(addr.ip()), headers)
+}
+
+async fn send_ws_message(tx: &mpsc::Sender<Message>, message: Message) -> bool {
+    match tx.send(message).await {
+        Ok(()) => true,
+        Err(error) => {
+            debug!(error = ?error, "WebSocket message dropped: receiver closed");
+            false
+        }
+    }
 }
 
 pub async fn ws_handler(
@@ -59,13 +70,15 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, auth: AuthContex
                 let command = match ExecutableCommand::from_parts(state.default_database, parts) {
                     Ok(command) => command,
                     Err(_) => {
-                        let _ = tx
-                            .send(Message::Text(
+                        send_ws_message(
+                            &tx,
+                            Message::Text(
                                 serde_json::json!({"error": "Empty command"})
                                     .to_string()
                                     .into(),
-                            ))
-                            .await;
+                            ),
+                        )
+                        .await;
                         continue;
                     }
                 };
@@ -76,11 +89,13 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, auth: AuthContex
                         pipeline.authorize(&auth, &command),
                         Err(CommandPipelineError::Forbidden)
                     ) {
-                        let _ = tx
-                            .send(Message::Text(
+                        send_ws_message(
+                            &tx,
+                            Message::Text(
                                 serde_json::json!({"error": "Forbidden"}).to_string().into(),
-                            ))
-                            .await;
+                            ),
+                        )
+                        .await;
                         continue;
                     }
                     if command.args.is_empty() {
@@ -90,13 +105,15 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, auth: AuthContex
                     let mut pubsub_rx = match state.pubsub.subscribe(channel).await {
                         Ok(rx) => rx,
                         Err(error) => {
-                            let _ = tx
-                                .send(Message::Text(
+                            send_ws_message(
+                                &tx,
+                                Message::Text(
                                     serde_json::json!({"error": error.to_string()})
                                         .to_string()
                                         .into(),
-                                ))
-                                .await;
+                                ),
+                            )
+                            .await;
                             continue;
                         }
                     };
@@ -104,19 +121,15 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, auth: AuthContex
 
                     // Spawn a task to forward Pub/Sub messages to the websocket
                     tokio::spawn(async move {
-                        loop {
-                            match pubsub_rx.recv().await {
-                                Ok(msg) => {
-                                    let response = serde_json::json!({"message": msg});
-                                    if tx_clone
-                                        .send(Message::Text(response.to_string().into()))
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                }
-                                Err(_) => break,
+                        while let Ok(msg) = pubsub_rx.recv().await {
+                            let response = serde_json::json!({"message": msg});
+                            if !send_ws_message(
+                                &tx_clone,
+                                Message::Text(response.to_string().into()),
+                            )
+                            .await
+                            {
+                                break;
                             }
                         }
                     });
@@ -130,23 +143,27 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, auth: AuthContex
                         response.insert(command.command_name, json_val);
                         let response = serde_json::Value::Object(response);
                         // Axum 0.8 requires Utf8Bytes for Message::Text; .into() handles the conversion from String.
-                        let _ = tx.send(Message::Text(response.to_string().into())).await;
+                        send_ws_message(&tx, Message::Text(response.to_string().into())).await;
                     }
                     Err(CommandPipelineError::Forbidden) => {
-                        let _ = tx
-                            .send(Message::Text(
+                        send_ws_message(
+                            &tx,
+                            Message::Text(
                                 serde_json::json!({"error": "Forbidden"}).to_string().into(),
-                            ))
-                            .await;
+                            ),
+                        )
+                        .await;
                     }
                     Err(CommandPipelineError::Execution(e)) => {
-                        let _ = tx
-                            .send(Message::Text(
+                        send_ws_message(
+                            &tx,
+                            Message::Text(
                                 serde_json::json!({"error": e.to_string()})
                                     .to_string()
                                     .into(),
-                            ))
-                            .await;
+                            ),
+                        )
+                        .await;
                     }
                 }
             }
@@ -276,10 +293,60 @@ async fn handle_socket_raw(socket: WebSocket, state: Arc<AppState>, auth: AuthCo
 }
 
 async fn close_oversized(sender: &mut futures::stream::SplitSink<WebSocket, Message>) {
-    let _ = sender
+    if let Err(error) = sender
         .send(Message::Close(Some(CloseFrame {
             code: 1009,
             reason: "message too big".into(),
         })))
-        .await;
+        .await
+    {
+        debug!(error = ?error, "Failed to send oversized WebSocket close frame");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::Mutex;
+
+    #[derive(Clone, Default)]
+    struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for LogBuffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn send_ws_message_logs_and_returns_false_when_receiver_dropped() {
+        let (tx, rx) = mpsc::channel(1);
+        drop(rx);
+        let buffer = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer({
+                let buffer = buffer.clone();
+                move || buffer.clone()
+            })
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let sent = send_ws_message(&tx, Message::Text("hello".to_string().into())).await;
+        drop(_guard);
+
+        assert!(!sent);
+        let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.to_ascii_lowercase().contains("receiver closed"),
+            "expected dropped-send debug log, got: {logs}"
+        );
+    }
 }

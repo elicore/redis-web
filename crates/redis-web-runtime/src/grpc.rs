@@ -1,3 +1,5 @@
+#![allow(clippy::result_large_err)]
+
 use crate::handler::AppState;
 use crate::pipeline::{CommandPipeline, CommandPipelineError};
 use futures::Stream;
@@ -14,7 +16,7 @@ use tokio_stream::wrappers::TcpListenerStream;
 use tokio_stream::StreamExt;
 use tonic::metadata::MetadataMap;
 use tonic::{Request, Response, Status};
-use tracing::{error, info};
+use tracing::{debug, error, info};
 
 pub mod proto {
     tonic::include_proto!("redis_web.v1");
@@ -70,7 +72,12 @@ impl proto::redis_gateway_server::RedisGateway for RedisGatewayService {
                 let item = match item {
                     Ok(item) => item,
                     Err(status) => {
-                        let _ = tx.send(Err(map_decode_limit_status(status))).await;
+                        if let Err(error) = tx.send(Err(map_decode_limit_status(status))).await {
+                            debug!(
+                                error = ?error,
+                                "Dropping gRPC stream error: response receiver closed"
+                            );
+                        }
                         break;
                     }
                 };

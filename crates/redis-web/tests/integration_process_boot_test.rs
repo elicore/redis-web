@@ -129,6 +129,64 @@ async fn test_invalid_unix_socket_path_fails_fast() {
         .expect("Failed to run redis-web");
 
     assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Server startup failed during runtime build:"),
+        "expected structured startup error, got stderr: {stderr}"
+    );
+    assert!(
+        !stderr.to_ascii_lowercase().contains("panicked"),
+        "startup failure must not panic, got stderr: {stderr}"
+    );
+}
+
+#[test]
+fn test_invalid_config_file_reports_structured_error_and_exits_nonzero() {
+    ensure_redis_web_debug_binaries();
+    let tmp = TempDir::new().expect("temp dir should be created");
+    let config_path = tmp.path().join("broken.json");
+    fs::write(&config_path, "{ not valid json").expect("broken config should be written");
+
+    let output = std::process::Command::new(redis_web_binary_path())
+        .arg(&config_path)
+        .output()
+        .expect("redis-web should run");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Failed to load configuration:"),
+        "expected structured config error, got stderr: {stderr}"
+    );
+    assert!(
+        !stderr.to_ascii_lowercase().contains("panicked"),
+        "config failure must not panic, got stderr: {stderr}"
+    );
+}
+
+#[test]
+fn test_invalid_acl_config_reports_structured_error_and_exits_nonzero() {
+    ensure_redis_web_debug_binaries();
+    let tmp = TempDir::new().expect("temp dir should be created");
+    let config_path = tmp.path().join("bad_acl.json");
+    fs::write(&config_path, r#"{"acl":[{"ip":"not-an-ip-or-cidr"}]}"#)
+        .expect("bad acl config should be written");
+
+    let output = std::process::Command::new(redis_web_binary_path())
+        .arg(&config_path)
+        .output()
+        .expect("redis-web should run");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Failed to load configuration:") && stderr.contains("invalid ACL"),
+        "expected structured ACL config error, got stderr: {stderr}"
+    );
+    assert!(
+        !stderr.to_ascii_lowercase().contains("panicked"),
+        "ACL failure must not panic, got stderr: {stderr}"
+    );
 }
 
 #[test]

@@ -337,7 +337,13 @@ impl Drop for PubSubSubscription {
         };
         if removed {
             map.remove(&self.channel);
-            let _ = self.cmd_tx.send(Command::Unsubscribe);
+            if let Err(error) = self.cmd_tx.send(Command::Unsubscribe) {
+                debug!(
+                    channel = %self.channel,
+                    error = ?error,
+                    "Failed to enqueue pub/sub unsubscribe: background task closed"
+                );
+            }
         }
     }
 }
@@ -409,7 +415,12 @@ impl PubSubManager {
 
         let (sender, rx) = broadcast::channel(BROADCAST_CAPACITY);
         map.insert(channel.clone(), ChannelEntry { sender, refs: 1 });
-        if self.cmd_tx.send(Command::Subscribe).is_err() {
+        if let Err(error) = self.cmd_tx.send(Command::Subscribe) {
+            error!(
+                channel = %channel,
+                error = ?error,
+                "Failed to enqueue pub/sub subscribe: background task closed"
+            );
             map.remove(&channel);
             return Err(SubscribeError::Unavailable);
         }
@@ -507,14 +518,12 @@ pub async fn handle_subscribe(
             }
         };
 
-        let response = Response::builder()
-            .status(StatusCode::OK)
-            .header(
-                header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )
-            .body(Body::from_stream(stream))
-            .unwrap();
+        let mut response = Response::new(Body::from_stream(stream));
+        *response.status_mut() = StatusCode::OK;
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/javascript; charset=utf-8"),
+        );
         return with_cors(response);
     }
 
@@ -542,11 +551,12 @@ pub async fn handle_subscribe(
             }
         };
 
-        let response = Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-            .body(Body::from_stream(stream))
-            .unwrap();
+        let mut response = Response::new(Body::from_stream(stream));
+        *response.status_mut() = StatusCode::OK;
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json; charset=utf-8"),
+        );
         return with_cors(response);
     }
 
@@ -1030,6 +1040,59 @@ mod tests {
         assert!(
             logs.to_ascii_lowercase().contains("lagged"),
             "expected lagged receiver debug log, got: {logs}"
+        );
+    }
+
+    #[tokio::test]
+    async fn subscribe_with_closed_background_task_logs_and_returns_unavailable() {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        drop(cmd_rx);
+        let manager = PubSubManager {
+            cmd_tx,
+            channels: Arc::new(Mutex::new(HashMap::new())),
+            max_channels: 4,
+        };
+
+        let buffer = LogBuffer::default();
+        let _guard = tracing::subscriber::set_default(log_subscriber(buffer.clone()));
+        let result = manager.subscribe("closed".into()).await;
+        drop(_guard);
+
+        let error = match result {
+            Ok(_) => panic!("closed background task must not accept subscriptions"),
+            Err(error) => error,
+        };
+        assert_eq!(error, SubscribeError::Unavailable);
+        let logs = captured_logs(&buffer);
+        assert!(
+            logs.contains("closed") && logs.contains("background task closed"),
+            "expected subscribe failure log, got: {logs}"
+        );
+    }
+
+    #[tokio::test]
+    async fn drop_with_closed_background_task_logs_unsubscribe_failure() {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let manager = PubSubManager {
+            cmd_tx,
+            channels: Arc::new(Mutex::new(HashMap::new())),
+            max_channels: 4,
+        };
+        let subscription = manager
+            .subscribe("orphan".into())
+            .await
+            .expect("subscribe should be queued");
+        drop(cmd_rx);
+
+        let buffer = LogBuffer::default();
+        let _guard = tracing::subscriber::set_default(log_subscriber(buffer.clone()));
+        drop(subscription);
+        drop(_guard);
+
+        let logs = captured_logs(&buffer);
+        assert!(
+            logs.contains("orphan") && logs.contains("background task closed"),
+            "expected unsubscribe failure log, got: {logs}"
         );
     }
 

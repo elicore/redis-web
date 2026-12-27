@@ -1,8 +1,10 @@
-use config::{Config as ConfigLoader, ConfigError, File, FileFormat};
+pub use config::ConfigError;
+use config::{Config as ConfigLoader, File, FileFormat};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fmt;
+use tracing::error;
 
 const REDACTED: &str = "<redacted>";
 
@@ -349,14 +351,19 @@ impl Config {
     }
 
     pub fn default_document(schema_ref: &str) -> Value {
-        let value = serde_json::to_value(Self::default()).expect("default config is serializable");
-        match value {
-            Value::Object(map) => Value::Object(decorate_config_map(
+        match serde_json::to_value(Self::default()) {
+            Ok(Value::Object(map)) => Value::Object(decorate_config_map(
                 map,
                 schema_ref,
                 DEFAULT_CONFIG_KEY_ORDER,
             )),
-            other => other,
+            Ok(other) => other,
+            Err(error) => {
+                error!(error = %error, "Failed to serialize default config; using schema-only document");
+                let mut map = Map::new();
+                map.insert("$schema".to_string(), Value::String(schema_ref.to_string()));
+                Value::Object(map)
+            }
         }
     }
 

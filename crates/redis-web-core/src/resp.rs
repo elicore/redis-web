@@ -55,7 +55,9 @@ pub fn value_to_resp(v: &Value) -> Vec<u8> {
 /// is the number of bytes read from the buffer.
 ///
 /// Returns `Ok(None)` if more data is needed to complete the command.
-pub fn parse_command(buffer: &[u8]) -> Result<Option<(Vec<Vec<u8>>, usize)>, RespError> {
+pub type ParsedCommandResult = Result<Option<(Vec<Vec<u8>>, usize)>, RespError>;
+
+pub fn parse_command(buffer: &[u8]) -> ParsedCommandResult {
     let mut cursor = Cursor::new(buffer);
     let mut line = String::new();
 

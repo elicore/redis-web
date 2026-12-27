@@ -51,12 +51,23 @@ write_fixture fail-action-tag "actions/checkout@v4" "redis:8.2-alpine@$DIGEST" "
 write_fixture fail-action-short-sha "actions/checkout@${SHA:0:7}" "redis:8.2-alpine@$DIGEST" "$GOOD_DOCKERFILE"
 write_fixture fail-image-tag "actions/checkout@$SHA" "redis:8.2-alpine" "$GOOD_DOCKERFILE"
 write_fixture fail-dockerfile-tag "actions/checkout@$SHA" "redis:8.2-alpine@$DIGEST" "FROM alpine:3.20"
+write_fixture fail-composite-action-tag "actions/checkout@$SHA" "redis:8.2-alpine@$DIGEST" "$GOOD_DOCKERFILE"
+mkdir -p "$TMP/fail-composite-action-tag/.github/actions/test"
+cat > "$TMP/fail-composite-action-tag/.github/actions/test/action.yml" <<'EOF'
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      shell: bash
+      run: true
+EOF
 
 expect_pass pass
 expect_fail fail-action-tag
 expect_fail fail-action-short-sha
 expect_fail fail-image-tag
 expect_fail fail-dockerfile-tag
+expect_fail fail-composite-action-tag
 
 "$CHECK" "$ROOT" >/dev/null
 echo "Pinning guard self-tests passed."

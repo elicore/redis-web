@@ -5,11 +5,13 @@ ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 violations=()
 
 check_workflows() {
-  local dir="$ROOT/.github/workflows"
-  [[ -d "$dir" ]] || return 0
+  local -a search_dirs=()
+  [[ -d "$ROOT/.github/workflows" ]] && search_dirs+=("$ROOT/.github/workflows")
+  [[ -d "$ROOT/.github/actions" ]] && search_dirs+=("$ROOT/.github/actions")
+  [[ ${#search_dirs[@]} -gt 0 ]] || return 0
 
   local file line_no line stripped value
-  for file in "$dir"/*.yml "$dir"/*.yaml; do
+  while IFS= read -r file; do
     [[ -f "$file" ]] || continue
     while IFS= read -r raw; do
       line_no="${raw%%:*}"
@@ -32,7 +34,7 @@ check_workflows() {
         fi
       fi
     done < <(grep -n '' "$file")
-  done
+  done < <(find "${search_dirs[@]}" -type f \( -name '*.yml' -o -name '*.yaml' \) | sort)
 }
 
 check_dockerfile() {
@@ -94,4 +96,4 @@ if [[ ${#violations[@]} -gt 0 ]]; then
   exit 1
 fi
 
-echo "Pinning guard passed: workflow actions use full SHAs and container images use digests."
+echo "Pinning guard passed: workflow/composite action uses full SHAs and container images use digests."

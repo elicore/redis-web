@@ -2,9 +2,10 @@
 ^webdis\.prod\.json$
 ^webdis\.legacy\.json$
 ^webdis\.schema\.json$
-^\.github/workflows/webdis-ci\.json$
 ^\.github/workflows/build-and-push\.yml$
 ^\.github/workflows/build\.yml$
+^\.github/actions/run-rust-test-suite/action\.yml$
+^scripts/test-ci-config\.sh$
 ^Dockerfile$
 ^README\.md$
 ^CHANGELOG\.md$

@@ -1,0 +1,86 @@
+name: Set up Rust CI environment
+description: Install platform build dependencies, optionally wait for Redis, and configure the Rust toolchain.
+
+inputs:
+  install-redis:
+    description: Install Redis client tools and wait for a reachable Redis server.
+    required: false
+    default: 'true'
+  install-tools:
+    description: Install clippy and rustfmt components.
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Install Linux build dependencies
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        packages=(build-essential pkg-config libssl-dev ca-certificates)
+        if [[ "${{ inputs.install-redis }}" == "true" ]]; then
+          packages+=(redis-tools)
+        fi
+        sudo apt-get update
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
+
+    - name: Install macOS dependencies
+      if: ${{ runner.os == 'macOS' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        brew install redis openssl@3 pkg-config || true
+        echo "OPENSSL_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+        echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+
+    - name: Set up Rust toolchain with lint components
+      if: ${{ inputs.install-tools == 'true' }}
+      uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+      with:
+        toolchain: stable
+        components: clippy, rustfmt
+        cache: true
+
+    - name: Set up Rust toolchain
+      if: ${{ inputs.install-tools != 'true' }}
+      uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+      with:
+        toolchain: stable
+        cache: true
+
+    - name: Wait for Redis (Linux)
+      if: ${{ runner.os == 'Linux' && inputs.install-redis == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        for _ in {1..40}; do
+          if redis-cli -h 127.0.0.1 -p 6379 ping >/dev/null 2>&1; then
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "redis service not reachable on 127.0.0.1:6379" >&2
+        exit 1
+
+    - name: Start and wait for Redis (macOS)
+      if: ${{ runner.os == 'macOS' && inputs.install-redis == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        brew services start redis || true
+        for _ in {1..20}; do
+          if redis-cli ping >/dev/null 2>&1; then
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "redis failed to start" >&2
+        exit 1
+
+    - name: Show toolchain versions
+      shell: bash
+      run: |
+        rustc --version
+        cargo --version

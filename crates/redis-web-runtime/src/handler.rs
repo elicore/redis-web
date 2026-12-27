@@ -1,4 +1,3 @@
-use crate::redis::DatabasePoolRegistry;
 use axum::body::Body; // Added Body
 use axum::extract::{ConnectInfo, OriginalUri};
 use axum::{
@@ -9,9 +8,7 @@ use axum::{
 use redis::Value as RedisValue;
 use redis_web_core::acl::Acl;
 use redis_web_core::config::CorsConfig;
-use redis_web_core::format::{
-    is_valid_jsonp_callback, json_value_response, select_jsonp_callback, OutputFormat,
-};
+use redis_web_core::format::{is_valid_jsonp_callback, select_jsonp_callback, OutputFormat};
 use redis_web_core::interfaces::{
     CommandExecutionError, CommandExecutor, ParseRequestInput, RequestParser,
 };
@@ -26,7 +23,7 @@ use crate::pipeline::{auth_context_from_headers, CommandPipeline, CommandPipelin
 use crate::pubsub::PubSubManager;
 use sha1::{Digest, Sha1};
 
-pub async fn handle_default_root(
+pub(crate) async fn handle_default_root(
     State(state): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
@@ -37,32 +34,32 @@ pub async fn handle_default_root(
 }
 
 #[cfg(feature = "compat")]
-pub type CompatSessionHandle = Arc<crate::compat::CompatSessionManager>;
+pub(crate) type CompatSessionHandle = Arc<crate::compat::CompatSessionManager>;
 #[cfg(not(feature = "compat"))]
-pub type CompatSessionHandle = ();
+pub(crate) type CompatSessionHandle = ();
 
 /// Shared application state injected into HTTP and WebSocket handlers.
 ///
-/// `redis_pools` serves regular Redis command traffic, while `pubsub` owns separate
+/// The command executor owns pooled Redis traffic, while `pubsub` owns separate
 /// long-lived Redis subscription machinery. Keeping these separate avoids
 /// mixing blocking Pub/Sub loops with pooled command connections.
+#[non_exhaustive]
 pub struct AppState {
-    /// Lazily created Redis pools keyed by logical database index.
-    pub redis_pools: Arc<DatabasePoolRegistry>,
     /// Default logical database configured in the active runtime config.
-    pub default_database: u8,
+    pub(crate) default_database: u8,
     /// Parser used by HTTP handlers to normalize input into executable requests.
-    pub request_parser: Arc<dyn RequestParser>,
+    pub(crate) request_parser: Arc<dyn RequestParser>,
     /// Executor used to run normalized requests against Redis or another backend.
-    pub command_executor: Arc<dyn CommandExecutor>,
-    pub acl: Acl,
-    pub pubsub: PubSubManager,
+    pub(crate) command_executor: Arc<dyn CommandExecutor>,
+    pub(crate) acl: Acl,
+    pub(crate) pubsub: PubSubManager,
     /// Optional hiredis-compat session manager (mounted under `/__compat/*`).
-    pub compat_hiredis: Option<CompatSessionHandle>,
+    #[cfg_attr(not(feature = "compat"), allow(dead_code))]
+    pub(crate) compat_hiredis: Option<CompatSessionHandle>,
     /// CORS policy used for cross-origin CSRF decisions.
-    pub cors: CorsConfig,
+    pub(crate) cors: CorsConfig,
     /// Resolved maximum request/payload size in bytes.
-    pub max_request_size: usize,
+    pub(crate) max_request_size: usize,
 }
 
 use axum::body::Bytes;
@@ -73,7 +70,7 @@ use axum::body::Bytes;
 ///
 /// `Access-Control-Allow-Origin` is added by the security-headers middleware only
 /// when the request `Origin` matches `cors.allowed_origins`.
-pub async fn handle_options() -> Response {
+pub(crate) async fn handle_options() -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(
         "Access-Control-Allow-Methods",
@@ -91,7 +88,7 @@ use std::collections::HashMap;
 
 /// Handles `POST` command requests where the URI encodes command parts and the
 /// HTTP body is appended as the final Redis argument.
-pub async fn handle_post(
+pub(crate) async fn handle_post(
     OriginalUri(uri): OriginalUri,
     Query(params): Query<HashMap<String, String>>,
     State(state): State<Arc<AppState>>,
@@ -108,7 +105,7 @@ pub async fn handle_post(
 
 /// Handles `PUT` command requests where the URI encodes command parts and the
 /// HTTP body is appended as the final Redis argument.
-pub async fn handle_put(
+pub(crate) async fn handle_put(
     OriginalUri(uri): OriginalUri,
     Query(params): Query<HashMap<String, String>>,
     State(state): State<Arc<AppState>>,
@@ -122,7 +119,7 @@ pub async fn handle_put(
 
 /// Handles `GET` command requests where the full Redis command is encoded in
 /// the request path.
-pub async fn handle_get(
+pub(crate) async fn handle_get(
     OriginalUri(uri): OriginalUri,
     Query(params): Query<HashMap<String, String>>,
     State(state): State<Arc<AppState>>,
@@ -241,6 +238,33 @@ async fn process_request(
     response
 }
 
+/// Builds a JSON or JSONP response with the requested status code.
+///
+/// Kept in the runtime layer so `redis-web-core` stays free of HTTP/transport types.
+fn json_value_response(
+    status: StatusCode,
+    payload: Value,
+    jsonp_callback: Option<&str>,
+) -> Response {
+    if let Some(cb) = jsonp_callback {
+        let body = format!("{}({})", cb, payload);
+        let mut response = Response::new(Body::from(body));
+        *response.status_mut() = status;
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/javascript; charset=utf-8"),
+        );
+        response
+    } else {
+        (status, axum::Json(payload)).into_response()
+    }
+}
+
+fn format_json_response(command: &str, value: Value, jsonp_callback: Option<&str>) -> Response {
+    let response = json!({ command: value });
+    json_value_response(StatusCode::OK, response, jsonp_callback)
+}
+
 fn parse_error_response(error: &RequestParseError, params: &HashMap<String, String>) -> Response {
     let jsonp = select_jsonp_callback(params).filter(|cb| is_valid_jsonp_callback(cb));
     json_value_response(
@@ -356,7 +380,7 @@ fn format_success_response(
                     return not_modified_response(tag);
                 }
             }
-            let response = parsed.output_format.format_response(
+            let response = format_json_response(
                 parsed.command.command_name.as_str(),
                 json_val,
                 parsed.jsonp_callback.as_deref(),
@@ -591,7 +615,7 @@ pub(crate) fn is_read_only_command(command_name: &str) -> bool {
 
 /// Converts a Redis response value (RedisValue) into a JSON Value.
 /// This mapping accounts for Redis 0.32+ variant names and prepares for RESP3 types.
-pub fn redis_value_to_json(v: RedisValue) -> Value {
+pub(crate) fn redis_value_to_json(v: RedisValue) -> Value {
     match v {
         RedisValue::Nil => Value::Null,
         RedisValue::Int(i) => Value::Number(i.into()),
@@ -614,7 +638,7 @@ pub fn redis_value_to_json(v: RedisValue) -> Value {
 ///
 /// It splits the output line by line, ignoring comments (starting with #) and empty lines,
 /// and parses "key:value" pairs into a JSON map.
-pub fn parse_info_output(text: &str) -> Value {
+pub(crate) fn parse_info_output(text: &str) -> Value {
     let mut map = serde_json::Map::new();
     for line in text.lines() {
         let line = line.trim();
@@ -671,6 +695,46 @@ mod tests {
             .await
             .expect("body collect");
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn parse_info_output_parses_sections_and_pairs() {
+        let input = "
+# Server
+redis_version:7.2.3
+uptime_in_seconds:3600
+
+# Clients
+connected_clients:1
+";
+        let expected = json!({
+            "redis_version": "7.2.3",
+            "uptime_in_seconds": "3600",
+            "connected_clients": "1"
+        });
+        assert_eq!(parse_info_output(input), expected);
+        assert_eq!(parse_info_output(""), json!({}));
+        assert_eq!(
+            parse_info_output("invalid line\nkey:value"),
+            json!({"key": "value"})
+        );
+    }
+
+    #[test]
+    fn json_and_jsonp_responses_keep_status_and_content_type() {
+        let json_response = json_value_response(StatusCode::OK, json!({"GET": "world"}), None);
+        assert_eq!(json_response.status(), StatusCode::OK);
+        assert_eq!(
+            json_response.headers()[header::CONTENT_TYPE],
+            HeaderValue::from_static("application/json")
+        );
+
+        let jsonp = json_value_response(StatusCode::CREATED, json!({"a": 1}), Some("cb"));
+        assert_eq!(jsonp.status(), StatusCode::CREATED);
+        assert_eq!(
+            jsonp.headers()[header::CONTENT_TYPE],
+            HeaderValue::from_static("application/javascript; charset=utf-8")
+        );
     }
 
     #[test]

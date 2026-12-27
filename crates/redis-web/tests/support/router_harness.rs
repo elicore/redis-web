@@ -2,11 +2,7 @@
 
 use crate::support::stub_executor::ScriptedStubExecutor;
 use redis_web_core::config::Config;
-#[cfg(feature = "compat")]
-use redis_web_core::config::TransportMode;
 use redis_web_core::request::WebdisRequestParser;
-#[cfg(feature = "compat")]
-use redis_web_runtime::compat::CompatSessionManager;
 #[cfg(feature = "grpc")]
 use redis_web_runtime::grpc;
 use redis_web_runtime::server::{self, ServerDependencies};
@@ -28,45 +24,9 @@ pub struct GrpcFunctionalServer {
 
 impl FunctionalServer {
     pub async fn spawn(config: Config, executor: Arc<ScriptedStubExecutor>) -> Self {
-        let pool =
-            redis_web_runtime::redis::create_pool(&config).expect("pool config should be valid");
-        let pools = Arc::new(redis_web_runtime::redis::DatabasePoolRegistry::new(
-            config.clone(),
-            pool,
-        ));
-        let pubsub_client = redis_web_runtime::redis::create_pubsub_client(&config)
-            .expect("pubsub client config should be valid");
-        let pubsub = redis_web_runtime::pubsub::PubSubManager::new(pubsub_client);
-        #[cfg(feature = "compat")]
-        let compat_hiredis = match (config.transport_mode, config.compat_hiredis.as_ref()) {
-            (TransportMode::Rest, Some(cfg)) if cfg.enabled => Some(Arc::new(
-                CompatSessionManager::new(&config).expect("compat client config should be valid"),
-            )),
-            _ => None,
-        };
-        #[cfg(not(feature = "compat"))]
-        let compat_hiredis = {
-            assert!(
-                !matches!(
-                    (config.transport_mode, config.compat_hiredis.as_ref()),
-                    (redis_web_core::config::TransportMode::Rest, Some(cfg)) if cfg.enabled
-                ),
-                "compat_hiredis test server requires the `compat` feature"
-            );
-            None
-        };
-
-        let app = server::build_router_with_dependencies(
-            &config,
-            ServerDependencies {
-                request_parser: Arc::new(WebdisRequestParser),
-                command_executor: executor,
-            },
-            pools,
-            pubsub,
-            compat_hiredis,
-        )
-        .expect("ACL config should be valid");
+        let dependencies = ServerDependencies::new(Arc::new(WebdisRequestParser), executor);
+        let app = server::build_router_with_dependencies(&config, dependencies)
+            .expect("ACL config should be valid");
 
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
@@ -86,27 +46,10 @@ impl FunctionalServer {
 #[cfg(feature = "grpc")]
 impl GrpcFunctionalServer {
     pub async fn spawn(config: Config, executor: Arc<ScriptedStubExecutor>) -> Self {
-        let pool =
-            redis_web_runtime::redis::create_pool(&config).expect("pool config should be valid");
-        let pools = Arc::new(redis_web_runtime::redis::DatabasePoolRegistry::new(
-            config.clone(),
-            pool,
-        ));
-        let pubsub_client = redis_web_runtime::redis::create_pubsub_client(&config)
-            .expect("pubsub client config should be valid");
-        let pubsub = redis_web_runtime::pubsub::PubSubManager::new(pubsub_client);
-
-        let components = server::build_runtime_with_dependencies(
-            &config,
-            ServerDependencies {
-                request_parser: Arc::new(WebdisRequestParser),
-                command_executor: executor,
-            },
-            pools,
-            pubsub,
-            None,
-        )
-        .expect("ACL config should be valid");
+        let dependencies = ServerDependencies::new(Arc::new(WebdisRequestParser), executor);
+        let components = server::build_runtime_with_dependencies(&config, dependencies)
+            .expect("ACL config should be valid");
+        let app_state = components.into_app_state();
 
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
@@ -114,7 +57,7 @@ impl GrpcFunctionalServer {
         let addr = listener.local_addr().expect("addr missing");
 
         let task = tokio::spawn(async move {
-            grpc::serve_with_listener(&config, components.app_state, listener)
+            grpc::serve_with_listener(&config, app_state, listener)
                 .await
                 .expect("functional gRPC server crashed");
         });

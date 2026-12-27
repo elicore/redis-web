@@ -9,28 +9,28 @@ use std::net::IpAddr;
 
 /// Error returned by the shared authorization/execution pipeline.
 #[derive(Debug)]
-pub enum CommandPipelineError {
+pub(crate) enum CommandPipelineError {
     Forbidden,
     Execution(CommandExecutionError),
 }
 
 /// Shared ACL + executor pipeline used by every transport.
-pub struct CommandPipeline<'a> {
+pub(crate) struct CommandPipeline<'a> {
     acl: &'a Acl,
     executor: &'a dyn CommandExecutor,
 }
 
 impl<'a> CommandPipeline<'a> {
-    pub fn new(acl: &'a Acl, executor: &'a dyn CommandExecutor) -> Self {
+    pub(crate) fn new(acl: &'a Acl, executor: &'a dyn CommandExecutor) -> Self {
         Self { acl, executor }
     }
 
-    pub fn from_state(state: &'a AppState) -> Self {
+    pub(crate) fn from_state(state: &'a AppState) -> Self {
         Self::new(&state.acl, state.command_executor.as_ref())
     }
 
     /// Authorizes a command name or synthetic transport action.
-    pub fn authorize_command_name(
+    pub(crate) fn authorize_command_name(
         &self,
         auth: &AuthContext,
         command_name: &str,
@@ -42,7 +42,7 @@ impl<'a> CommandPipeline<'a> {
         }
     }
 
-    pub fn authorize(
+    pub(crate) fn authorize(
         &self,
         auth: &AuthContext,
         command: &ExecutableCommand,
@@ -51,7 +51,7 @@ impl<'a> CommandPipeline<'a> {
     }
 
     /// Authorizes and executes a normalized command via the shared executor.
-    pub async fn execute(
+    pub(crate) async fn execute(
         &self,
         auth: &AuthContext,
         command: &ExecutableCommand,
@@ -65,7 +65,10 @@ impl<'a> CommandPipeline<'a> {
 }
 
 /// Extracts the peer IP and `Authorization` header into a shared auth context.
-pub fn auth_context_from_headers(client_ip: Option<IpAddr>, headers: &HeaderMap) -> AuthContext {
+pub(crate) fn auth_context_from_headers(
+    client_ip: Option<IpAddr>,
+    headers: &HeaderMap,
+) -> AuthContext {
     AuthContext {
         client_ip,
         authorization: headers

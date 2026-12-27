@@ -8,7 +8,7 @@ use redis_web_core::interfaces::{
 use std::sync::Arc;
 
 /// Builds the Redis client command shared by all transports.
-pub fn build_redis_command(request: &ExecutableCommand) -> redis::Cmd {
+pub(crate) fn build_redis_command(request: &ExecutableCommand) -> redis::Cmd {
     let mut redis_command = cmd(request.command_name.as_str());
     for arg in &request.args {
         redis_command.arg(arg);
@@ -17,7 +17,7 @@ pub fn build_redis_command(request: &ExecutableCommand) -> redis::Cmd {
 }
 
 /// Executes an already-normalized command on any async Redis connection.
-pub async fn execute_redis_command<C: ConnectionLike>(
+pub(crate) async fn execute_redis_command<C: ConnectionLike>(
     connection: &mut C,
     request: &ExecutableCommand,
 ) -> Result<RedisValue, CommandExecutionError> {
@@ -28,12 +28,12 @@ pub async fn execute_redis_command<C: ConnectionLike>(
 }
 
 /// Default Redis-backed executor for parsed Webdis requests.
-pub struct RedisCommandExecutor {
+pub(crate) struct RedisCommandExecutor {
     redis_pools: Arc<DatabasePoolRegistry>,
 }
 
 impl RedisCommandExecutor {
-    pub fn new(redis_pools: Arc<DatabasePoolRegistry>) -> Self {
+    pub(crate) fn new(redis_pools: Arc<DatabasePoolRegistry>) -> Self {
         Self { redis_pools }
     }
 }

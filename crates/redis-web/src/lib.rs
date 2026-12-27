@@ -306,9 +306,7 @@ fn start_grpc_runtime(config: Config) -> Result<(), StartupError> {
 }
 
 async fn async_main_http(config: Config) -> Result<(), StartupError> {
-    let components = server::build_runtime(&config).map_err(StartupError::ServerBuild)?;
-
-    let app = server::build_router_from_components(&config, components);
+    let app = server::build_router(&config).map_err(StartupError::ServerBuild)?;
 
     info!(
         "Starting HTTP server on {}:{}",
@@ -331,7 +329,7 @@ async fn async_main_grpc(config: Config) -> Result<(), StartupError> {
         "Starting gRPC server on {}:{}",
         config.grpc.host, config.grpc.port
     );
-    grpc::serve(&config, components.app_state)
+    grpc::serve(&config, components.into_app_state())
         .await
         .map_err(|source| StartupError::Serve {
             transport: "gRPC",

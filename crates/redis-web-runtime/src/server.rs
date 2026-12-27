@@ -1,5 +1,5 @@
 use crate::executor::RedisCommandExecutor;
-use crate::handler::{self, AppState};
+use crate::handler;
 use crate::pubsub::{self, PubSubManager};
 use crate::redis::{self, DatabasePoolRegistry};
 use crate::websocket;
@@ -29,42 +29,162 @@ use std::time::Duration;
 use tower_http::timeout::TimeoutLayer;
 use tracing::{error, info};
 
-/// Injectable dependencies for embedding Webdis with custom parser/executor implementations.
+use crate::handler::AppState;
+
+pub use crate::redis::RedisCreatePoolError;
+
+/// Injectable dependencies for embedding redis-web with custom parser/executor
+/// implementations.
+///
+/// Construct this with [`ServerDependencies::new`]; fields stay private so new
+/// required dependencies can be added without breaking embedders.
+#[non_exhaustive]
 pub struct ServerDependencies {
-    pub request_parser: Arc<dyn RequestParser>,
-    pub command_executor: Arc<dyn CommandExecutor>,
+    request_parser: Arc<dyn RequestParser>,
+    command_executor: Arc<dyn CommandExecutor>,
 }
 
+impl ServerDependencies {
+    /// Creates dependencies from a custom request parser and command executor.
+    pub fn new(
+        request_parser: Arc<dyn RequestParser>,
+        command_executor: Arc<dyn CommandExecutor>,
+    ) -> Self {
+        Self {
+            request_parser,
+            command_executor,
+        }
+    }
+}
+
+/// Built runtime pieces available to embeddings that need direct state access
+/// (for example, serving the gRPC surface).
+#[non_exhaustive]
 pub struct RuntimeComponents {
-    pub app_state: Arc<AppState>,
-    pub compat_hiredis: Option<handler::CompatSessionHandle>,
+    app_state: Arc<AppState>,
+    compat_hiredis: Option<handler::CompatSessionHandle>,
+}
+
+impl RuntimeComponents {
+    /// Returns the shared application state for transport adapters.
+    pub fn app_state(&self) -> Arc<AppState> {
+        Arc::clone(&self.app_state)
+    }
+
+    /// Consumes the components and returns the shared application state.
+    pub fn into_app_state(self) -> Arc<AppState> {
+        self.app_state
+    }
+}
+
+/// Builder for constructing a router or runtime from config and dependencies.
+///
+/// Default Redis pools, Pub/Sub manager, and optional compat session manager are
+/// derived from `config`; callers only provide the parser/executor pair they
+/// want to customize.
+pub struct ServerBuilder<'a> {
+    config: &'a Config,
+    dependencies: ServerDependencies,
+    pubsub_manager: PubSubManager,
+    compat_hiredis: Option<handler::CompatSessionHandle>,
+}
+
+impl<'a> ServerBuilder<'a> {
+    /// Creates a builder with default Redis resources for `config`.
+    pub fn new(
+        config: &'a Config,
+        dependencies: ServerDependencies,
+    ) -> Result<Self, ServerBuildError> {
+        let (_redis_pools, pubsub_manager, compat_hiredis) = create_runtime_resources(config)?;
+        Ok(Self {
+            config,
+            dependencies,
+            pubsub_manager,
+            compat_hiredis,
+        })
+    }
+
+    /// Builds the application state and optional compat handle.
+    pub fn build_runtime(self) -> Result<RuntimeComponents, ServerBuildError> {
+        build_runtime_from_parts(
+            self.config,
+            self.dependencies,
+            self.pubsub_manager,
+            self.compat_hiredis,
+        )
+    }
+
+    /// Builds the Axum router wired to the configured redis-web routes.
+    pub fn build_router(self) -> Result<Router, ServerBuildError> {
+        let config = self.config;
+        let components = self.build_runtime()?;
+        Ok(build_router_from_components(config, components))
+    }
+}
+
+fn create_runtime_resources(
+    config: &Config,
+) -> Result<
+    (
+        Arc<DatabasePoolRegistry>,
+        PubSubManager,
+        Option<handler::CompatSessionHandle>,
+    ),
+    ServerBuildError,
+> {
+    #[cfg(not(feature = "compat"))]
+    if matches!(
+        (config.transport_mode, config.compat_hiredis.as_ref()),
+        (TransportMode::Rest, Some(cfg)) if cfg.enabled
+    ) {
+        return Err(ServerBuildError::CompatFeatureDisabled);
+    }
+
+    info!("Initializing Redis command pool");
+    let redis_pool = redis::create_pool(config).map_err(ServerBuildError::RedisPool)?;
+    let redis_pools = Arc::new(DatabasePoolRegistry::new(config.clone(), redis_pool));
+
+    info!("Initializing Redis pub/sub client");
+    let pubsub_client = redis::create_pubsub_client(config).map_err(ServerBuildError::PubSub)?;
+    let pubsub_manager = pubsub::PubSubManager::new(pubsub_client);
+
+    #[cfg(feature = "compat")]
+    let compat_hiredis = match (config.transport_mode, config.compat_hiredis.as_ref()) {
+        (TransportMode::Rest, Some(cfg)) if cfg.enabled => {
+            let manager = crate::compat::CompatSessionManager::new(config)
+                .map_err(ServerBuildError::Compat)?;
+            Some(Arc::new(manager))
+        }
+        _ => None,
+    };
+    #[cfg(not(feature = "compat"))]
+    let compat_hiredis = None;
+
+    Ok((redis_pools, pubsub_manager, compat_hiredis))
 }
 
 /// Builds a server state and router from config and injected dependencies.
 ///
 /// This function is suitable for embedding in another process that already has
-/// its own Tokio runtime and needs to host Webdis beside other services.
+/// its own Tokio runtime and needs to host redis-web beside other services.
 pub fn build_router_with_dependencies(
     config: &Config,
     dependencies: ServerDependencies,
-    redis_pools: Arc<DatabasePoolRegistry>,
-    pubsub_manager: PubSubManager,
-    compat_hiredis: Option<handler::CompatSessionHandle>,
 ) -> Result<Router, ServerBuildError> {
-    let components = build_runtime_with_dependencies(
-        config,
-        dependencies,
-        redis_pools,
-        pubsub_manager,
-        compat_hiredis,
-    )?;
-    Ok(build_router_from_components(config, components))
+    ServerBuilder::new(config, dependencies)?.build_router()
 }
 
+/// Builds runtime components from config and injected dependencies.
 pub fn build_runtime_with_dependencies(
     config: &Config,
     dependencies: ServerDependencies,
-    redis_pools: Arc<DatabasePoolRegistry>,
+) -> Result<RuntimeComponents, ServerBuildError> {
+    ServerBuilder::new(config, dependencies)?.build_runtime()
+}
+
+fn build_runtime_from_parts(
+    config: &Config,
+    dependencies: ServerDependencies,
     pubsub_manager: PubSubManager,
     compat_hiredis: Option<handler::CompatSessionHandle>,
 ) -> Result<RuntimeComponents, ServerBuildError> {
@@ -73,7 +193,6 @@ pub fn build_runtime_with_dependencies(
         .http_max_request_size
         .unwrap_or(DEFAULT_HTTP_MAX_REQUEST_SIZE);
     let app_state = Arc::new(AppState {
-        redis_pools,
         default_database: config.database,
         request_parser: dependencies.request_parser,
         command_executor: dependencies.command_executor,
@@ -90,7 +209,7 @@ pub fn build_runtime_with_dependencies(
     })
 }
 
-pub fn build_router_from_components(config: &Config, components: RuntimeComponents) -> Router {
+fn build_router_from_components(config: &Config, components: RuntimeComponents) -> Router {
     let app_state = components.app_state;
 
     let mut app = Router::new()
@@ -210,54 +329,21 @@ async fn security_headers_middleware(
     response
 }
 
-/// Builds the default Webdis router using the built-in parser and Redis executor.
+/// Builds the default redis-web router using the built-in parser and Redis executor.
 pub fn build_router(config: &Config) -> Result<Router, ServerBuildError> {
     let components = build_runtime(config)?;
     Ok(build_router_from_components(config, components))
 }
 
+/// Builds the default runtime components using the built-in parser and Redis executor.
 pub fn build_runtime(config: &Config) -> Result<RuntimeComponents, ServerBuildError> {
-    #[cfg(not(feature = "compat"))]
-    if matches!(
-        (config.transport_mode, config.compat_hiredis.as_ref()),
-        (TransportMode::Rest, Some(cfg)) if cfg.enabled
-    ) {
-        return Err(ServerBuildError::CompatFeatureDisabled);
-    }
+    let (redis_pools, pubsub_manager, compat_hiredis) = create_runtime_resources(config)?;
+    let dependencies = ServerDependencies::new(
+        Arc::new(WebdisRequestParser),
+        Arc::new(RedisCommandExecutor::new(redis_pools.clone())),
+    );
 
-    info!("Initializing Redis command pool");
-    let redis_pool = redis::create_pool(config).map_err(ServerBuildError::RedisPool)?;
-    let redis_pools = DatabasePoolRegistry::new(config.clone(), redis_pool);
-    let redis_pools_shared = Arc::new(redis_pools);
-
-    info!("Initializing Redis pub/sub client");
-    let pubsub_client = redis::create_pubsub_client(config).map_err(ServerBuildError::PubSub)?;
-    let pubsub_manager = pubsub::PubSubManager::new(pubsub_client);
-
-    #[cfg(feature = "compat")]
-    let compat_hiredis = match (config.transport_mode, config.compat_hiredis.as_ref()) {
-        (TransportMode::Rest, Some(cfg)) if cfg.enabled => {
-            let manager = crate::compat::CompatSessionManager::new(config)
-                .map_err(ServerBuildError::Compat)?;
-            Some(Arc::new(manager))
-        }
-        _ => None,
-    };
-    #[cfg(not(feature = "compat"))]
-    let compat_hiredis = None;
-
-    let dependencies = ServerDependencies {
-        request_parser: Arc::new(WebdisRequestParser),
-        command_executor: Arc::new(RedisCommandExecutor::new(redis_pools_shared.clone())),
-    };
-
-    build_runtime_with_dependencies(
-        config,
-        dependencies,
-        redis_pools_shared,
-        pubsub_manager,
-        compat_hiredis,
-    )
+    build_runtime_from_parts(config, dependencies, pubsub_manager, compat_hiredis)
 }
 
 /// Serves a pre-built Axum router on the configured host/port.

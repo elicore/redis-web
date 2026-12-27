@@ -31,7 +31,7 @@ async fn send_ws_message(tx: &mpsc::Sender<Message>, message: Message) -> bool {
     }
 }
 
-pub async fn ws_handler(
+pub(crate) async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -174,7 +174,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, auth: AuthContex
 /// Axum handler for raw RESP WebSocket connections at `/.raw`.
 ///
 /// This endpoint allows clients to send and receive raw Redis protocol frames.
-pub async fn ws_handler_raw(
+pub(crate) async fn ws_handler_raw(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,

@@ -1986,7 +1986,6 @@ version = "0.1.0"
 name = "redis-web-core"
 version = "0.1.0"
 dependencies = [
- "axum 0.8.8",
  "base64",
  "config",
  "ipnet",

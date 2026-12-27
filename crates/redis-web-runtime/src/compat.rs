@@ -25,21 +25,19 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 #[derive(Clone)]
-pub struct CompatSessionSettings {
-    pub enabled: bool,
-    pub path_prefix: String,
-    pub session_ttl: Duration,
-    pub max_sessions: usize,
-    pub max_pipeline_commands: usize,
-    pub max_session_creates_per_minute: usize,
+pub(crate) struct CompatSessionSettings {
+    pub(crate) path_prefix: String,
+    pub(crate) session_ttl: Duration,
+    pub(crate) max_sessions: usize,
+    pub(crate) max_pipeline_commands: usize,
+    pub(crate) max_session_creates_per_minute: usize,
 }
 
 impl CompatSessionSettings {
-    pub fn from_config(config: &Config) -> Self {
+    pub(crate) fn from_config(config: &Config) -> Self {
         let cfg = config.compat_hiredis.clone().unwrap_or_default();
         let path_prefix = normalize_prefix(&cfg.path_prefix);
         Self {
-            enabled: cfg.enabled,
             path_prefix,
             session_ttl: Duration::from_secs(cfg.session_ttl_sec),
             max_sessions: cfg.max_sessions,
@@ -64,7 +62,7 @@ fn normalize_prefix(prefix: &str) -> String {
     }
 }
 
-pub struct CompatSessionManager {
+pub(crate) struct CompatSessionManager {
     settings: CompatSessionSettings,
     command_client: redis::Client,
     pubsub_client: redis::Client,
@@ -72,14 +70,14 @@ pub struct CompatSessionManager {
     create_attempts: Mutex<HashMap<IpAddr, Vec<Instant>>>,
 }
 
-pub enum CreateSessionError {
+pub(crate) enum CreateSessionError {
     LimitReached,
     RateLimited,
     BackendUnavailable(String),
 }
 
 impl CompatSessionManager {
-    pub fn new(config: &Config) -> Result<Self, redis::RedisError> {
+    pub(crate) fn new(config: &Config) -> Result<Self, redis::RedisError> {
         let settings = CompatSessionSettings::from_config(config);
         let command_client = crate::redis::create_client(config)?;
         let pubsub_client = crate::redis::create_pubsub_client(config)?;
@@ -93,7 +91,7 @@ impl CompatSessionManager {
         })
     }
 
-    pub fn settings(&self) -> &CompatSessionSettings {
+    pub(crate) fn settings(&self) -> &CompatSessionSettings {
         &self.settings
     }
 
@@ -113,7 +111,7 @@ impl CompatSessionManager {
         true
     }
 
-    pub async fn create_session(
+    pub(crate) async fn create_session(
         &self,
         client_ip: IpAddr,
     ) -> Result<Arc<CompatSession>, CreateSessionError> {
@@ -151,7 +149,7 @@ impl CompatSessionManager {
         Ok(session)
     }
 
-    pub async fn get_session(&self, id: &str) -> Option<Arc<CompatSession>> {
+    pub(crate) async fn get_session(&self, id: &str) -> Option<Arc<CompatSession>> {
         self.sweep_expired().await;
 
         let session = {
@@ -166,7 +164,7 @@ impl CompatSessionManager {
         session
     }
 
-    pub async fn remove_session(&self, id: &str) -> bool {
+    pub(crate) async fn remove_session(&self, id: &str) -> bool {
         let mut sessions = self.sessions.write().await;
         sessions.remove(id).is_some()
     }
@@ -193,7 +191,7 @@ impl CompatSessionManager {
     }
 }
 
-pub struct CompatSession {
+pub(crate) struct CompatSession {
     id: String,
     created_at: Instant,
     last_access: Mutex<Instant>,
@@ -221,11 +219,11 @@ impl CompatSession {
         }
     }
 
-    pub fn id(&self) -> &str {
+    pub(crate) fn id(&self) -> &str {
         &self.id
     }
 
-    pub fn created_at(&self) -> Instant {
+    pub(crate) fn created_at(&self) -> Instant {
         self.created_at
     }
 
@@ -583,7 +581,7 @@ async fn handle_pubsub_command(
     Ok(replies)
 }
 
-pub async fn create_session(
+pub(crate) async fn create_session(
     State(state): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
@@ -644,7 +642,7 @@ pub async fn create_session(
     }
 }
 
-pub async fn delete_session(
+pub(crate) async fn delete_session(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -669,7 +667,7 @@ pub async fn delete_session(
     }
 }
 
-pub async fn command_raw(
+pub(crate) async fn command_raw(
     State(state): State<Arc<AppState>>,
     Path(session_path): Path<String>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -736,7 +734,7 @@ pub async fn command_raw(
     with_cors(resp_plain(StatusCode::OK, out))
 }
 
-pub async fn stream_raw(
+pub(crate) async fn stream_raw(
     State(state): State<Arc<AppState>>,
     Path(session_path): Path<String>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -778,7 +776,7 @@ pub async fn stream_raw(
     with_cors(response)
 }
 
-pub async fn ws_raw(
+pub(crate) async fn ws_raw(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,

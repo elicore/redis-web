@@ -41,7 +41,7 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Errors returned when a local Pub/Sub subscription cannot be registered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SubscribeError {
+pub(crate) enum SubscribeError {
     ChannelLimitReached { limit: usize },
     Unavailable,
 }
@@ -283,7 +283,7 @@ async fn run_pubsub_loop(
 /// background Redis Pub/Sub loop. Additional local subscribers reuse the same sender
 /// and increment a per-channel reference count. Dropping the last subscription removes
 /// the entry and enqueues an `Unsubscribe` command.
-pub struct PubSubManager {
+pub(crate) struct PubSubManager {
     // Intentionally unbounded so `PubSubSubscription::drop` can enqueue cleanup
     // without blocking; the channel map itself is capped by `max_channels`.
     cmd_tx: mpsc::UnboundedSender<Command>,
@@ -295,7 +295,7 @@ pub struct PubSubManager {
 ///
 /// Dropping the handle decrements the channel reference count and unsubscribes from
 /// Redis when the last local receiver for that channel is dropped.
-pub struct PubSubSubscription {
+pub(crate) struct PubSubSubscription {
     channel: String,
     rx: broadcast::Receiver<String>,
     channels: Arc<Mutex<HashMap<String, ChannelEntry>>>,
@@ -306,7 +306,7 @@ impl PubSubSubscription {
     /// Receives the next payload for the subscribed channel.
     ///
     /// Reports broadcast lag and closure at debug level before returning the error.
-    pub async fn recv(&mut self) -> Result<String, broadcast::error::RecvError> {
+    pub(crate) async fn recv(&mut self) -> Result<String, broadcast::error::RecvError> {
         match self.rx.recv().await {
             Ok(payload) => Ok(payload),
             Err(broadcast::error::RecvError::Lagged(skipped)) => {
@@ -355,7 +355,7 @@ impl PubSubManager {
     /// subscriptions on each new connection. A dedicated Redis Pub/Sub connection
     /// is required because normal multiplexed Redis connections cannot run the
     /// blocking subscription message loop.
-    pub fn new(client: redis::Client) -> Self {
+    pub(crate) fn new(client: redis::Client) -> Self {
         Self::with_connector(
             Arc::new(RedisPubSubConnector { client }),
             MAX_LOCAL_CHANNELS,
@@ -394,7 +394,10 @@ impl PubSubManager {
     /// broadcast sender. Rejects new distinct channels once the configured channel
     /// cap is reached. Receivers can observe lag if they fall behind the broadcast
     /// buffer; callers must handle `RecvError::Lagged`.
-    pub async fn subscribe(&self, channel: String) -> Result<PubSubSubscription, SubscribeError> {
+    pub(crate) async fn subscribe(
+        &self,
+        channel: String,
+    ) -> Result<PubSubSubscription, SubscribeError> {
         let mut map = lock_channels(&self.channels);
         if let Some(entry) = map.get_mut(&channel) {
             entry.refs += 1;
@@ -443,7 +446,7 @@ impl PubSubManager {
 /// - Else: default to SSE for compatibility with existing clients.
 ///
 /// All modes keep the connection open and emit messages as they arrive.
-pub async fn handle_subscribe(
+pub(crate) async fn handle_subscribe(
     Path(channel): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,

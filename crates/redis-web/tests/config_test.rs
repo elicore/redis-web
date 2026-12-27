@@ -19,7 +19,7 @@ use redis_web_core::config::{
     DEFAULT_HTTP_REQUEST_TIMEOUT_SECS, DEFAULT_HTTP_THREADS, DEFAULT_POOL_SIZE_PER_THREAD,
     DEFAULT_VERBOSITY,
 };
-use redis_web_runtime::redis;
+use redis_web_runtime::server;
 use serde_json::{json, Value};
 
 /// Tests in this module may temporarily set process-wide environment variables.
@@ -394,7 +394,8 @@ fn test_redis_socket_precedence_over_tcp() {
     write!(file, "{}", config_json).unwrap();
 
     let config = Config::new(file.path().to_str().unwrap()).unwrap();
-    let err = redis::create_pool(&config).expect_err("expected invalid redis_socket to fail fast");
+    let err =
+        server::build_router(&config).expect_err("expected invalid redis_socket to fail fast");
     let msg = err.to_string();
     assert!(
         msg.contains("redis_socket"),
@@ -416,7 +417,7 @@ fn test_redis_socket_rejects_ssl() {
     write!(file, "{}", config_json).unwrap();
 
     let config = Config::new(file.path().to_str().unwrap()).unwrap();
-    let err = redis::create_pool(&config).expect_err("expected ssl+redis_socket to be rejected");
+    let err = server::build_router(&config).expect_err("expected ssl+redis_socket to be rejected");
     let msg = err.to_string();
     assert!(
         msg.contains("ssl is not supported with redis_socket"),
@@ -461,19 +462,12 @@ fn test_runtime_rejects_unsupported_ssl_fields() {
         redis_sni: None,
     });
 
-    let err =
-        redis::create_pool(&config).expect_err("create_pool should reject unsupported TLS fields");
+    let err = server::build_router(&config)
+        .expect_err("create_pool should reject unsupported TLS fields");
     let msg = err.to_string();
     assert!(
         msg.contains("unsupported ssl configuration field") && msg.contains("client_cert"),
         "error should explain unsupported TLS fields, got: {msg}"
-    );
-
-    let pubsub_err = redis::create_pubsub_client(&config)
-        .expect_err("create_pubsub_client should reject unsupported TLS fields");
-    assert!(
-        pubsub_err.to_string().contains("client_cert"),
-        "pubsub error should explain unsupported TLS fields, got: {pubsub_err}"
     );
 }
 

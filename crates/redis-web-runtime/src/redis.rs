@@ -44,7 +44,7 @@ use std::os::unix::fs::FileTypeExt;
 
 #[derive(Clone, Debug)]
 #[doc(hidden)]
-pub struct WebdisRedisManager {
+pub(crate) struct WebdisRedisManager {
     client: redis::Client,
 }
 
@@ -93,7 +93,7 @@ impl deadpool::managed::Manager for WebdisRedisManager {
 /// Deadpool returns a generic `Object<M>` wrapper which does not implement
 /// `redis::aio::ConnectionLike`. We wrap it so it can be used directly with
 /// `redis::Cmd::query_async`, mirroring the ergonomics of a Redis-specific pool wrapper.
-pub struct PooledConnection(Object<WebdisRedisManager>);
+pub(crate) struct PooledConnection(Object<WebdisRedisManager>);
 
 impl From<Object<WebdisRedisManager>> for PooledConnection {
     fn from(obj: Object<WebdisRedisManager>) -> Self {
@@ -139,7 +139,7 @@ impl ConnectionLike for PooledConnection {
     }
 }
 
-pub type RedisPool = Pool<WebdisRedisManager, PooledConnection>;
+pub(crate) type RedisPool = Pool<WebdisRedisManager, PooledConnection>;
 pub type RedisCreatePoolError = CreatePoolError<redis::RedisError>;
 
 /// Lazily creates and caches Redis pools per logical database index.
@@ -147,7 +147,7 @@ pub type RedisCreatePoolError = CreatePoolError<redis::RedisError>;
 /// The default database pool is reused as-is, and non-default pools are created
 /// on first use. This avoids per-request `SELECT` roundtrips and guarantees
 /// that pooled connections are always returned to the same logical DB.
-pub struct DatabasePoolRegistry {
+pub(crate) struct DatabasePoolRegistry {
     base_config: AppConfig,
     default_database: u8,
     default_pool: RedisPool,
@@ -156,7 +156,7 @@ pub struct DatabasePoolRegistry {
 
 impl DatabasePoolRegistry {
     /// Builds a new registry with a pre-created pool for the default DB.
-    pub fn new(base_config: AppConfig, default_pool: RedisPool) -> Self {
+    pub(crate) fn new(base_config: AppConfig, default_pool: RedisPool) -> Self {
         let default_database = base_config.database;
         Self {
             base_config,
@@ -167,7 +167,10 @@ impl DatabasePoolRegistry {
     }
 
     /// Returns a pool bound to `database`, creating one lazily if needed.
-    pub async fn pool_for_database(&self, database: u8) -> Result<RedisPool, RedisCreatePoolError> {
+    pub(crate) async fn pool_for_database(
+        &self,
+        database: u8,
+    ) -> Result<RedisPool, RedisCreatePoolError> {
         if database == self.default_database {
             return Ok(self.default_pool.clone());
         }
@@ -199,7 +202,7 @@ impl DatabasePoolRegistry {
 /// For UNIX sockets, we validate that the configured path exists and is a
 /// socket before returning successfully. This makes misconfiguration fail on
 /// startup rather than on the first request.
-pub fn create_pool(config: &AppConfig) -> Result<RedisPool, RedisCreatePoolError> {
+pub(crate) fn create_pool(config: &AppConfig) -> Result<RedisPool, RedisCreatePoolError> {
     let info = pool_connection_info(config).map_err(CreatePoolError::Config)?;
     let manager = WebdisRedisManager::new(info).map_err(CreatePoolError::Config)?;
 
@@ -226,7 +229,7 @@ pub fn create_pool(config: &AppConfig) -> Result<RedisPool, RedisCreatePoolError
 ///
 /// This is used by the per-request DB-prefix routing path to lazily create
 /// dedicated pools for non-default databases.
-pub fn create_pool_for_database(
+pub(crate) fn create_pool_for_database(
     config: &AppConfig,
     database: u8,
 ) -> Result<RedisPool, RedisCreatePoolError> {
@@ -243,7 +246,7 @@ pub fn create_pool_for_database(
 /// Configuration precedence matches the command pool setup:
 /// - `redis_socket` (UNIX socket) takes precedence over host/port URL settings.
 /// - TLS settings are applied only for TCP/TLS connections, not UNIX sockets.
-pub fn create_pubsub_client(config: &AppConfig) -> Result<redis::Client, redis::RedisError> {
+pub(crate) fn create_pubsub_client(config: &AppConfig) -> Result<redis::Client, redis::RedisError> {
     validate_ssl_config(config)?;
     if let Some(socket) = config.redis_socket.as_deref() {
         info!(
@@ -268,7 +271,8 @@ pub fn create_pubsub_client(config: &AppConfig) -> Result<redis::Client, redis::
 ///
 /// This is used by compatibility session paths that need dedicated, stateful
 /// connections instead of pooled multiplexed connections.
-pub fn create_client(config: &AppConfig) -> Result<redis::Client, redis::RedisError> {
+#[cfg(feature = "compat")]
+pub(crate) fn create_client(config: &AppConfig) -> Result<redis::Client, redis::RedisError> {
     if let Some(socket) = config.redis_socket.as_deref() {
         let info = connection_info_for_unix_socket_redis(config, socket)?;
         redis::Client::open(info)
@@ -478,6 +482,27 @@ fn keepalive_time_and_interval(keep_alive_sec: u64) -> (Duration, Duration) {
 mod tests {
     use super::*;
     use redis_web_core::config::HiRedisConfig;
+
+    #[test]
+    fn create_pubsub_client_rejects_unsupported_ssl_fields() {
+        let mut config = AppConfig::default();
+        config.ssl = Some(redis_web_core::config::SslConfig {
+            enabled: true,
+            ca_cert_bundle: String::new(),
+            path_to_certs: None,
+            client_cert: "/etc/redis-web/client.pem".to_string(),
+            client_key: String::new(),
+            redis_sni: None,
+        });
+
+        let error = create_pubsub_client(&config)
+            .err()
+            .expect("create_pubsub_client should reject unsupported TLS fields");
+        assert!(
+            error.to_string().contains("client_cert"),
+            "pubsub error should explain unsupported TLS fields, got: {error}"
+        );
+    }
 
     #[test]
     fn test_keepalive_time_and_interval_derivation() {

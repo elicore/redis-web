@@ -16,12 +16,13 @@ The suite is split into three layers:
    - Uses dependency injection and scripted executors to validate parser, ACL, formatter, status mapping, ETag, content-type, body limits, and WS contract behavior without Redis command execution.
 
 3. `integration` (real Redis/process/socket)
+   - `harness_test`
    - `integration_process_boot_test`
    - `integration_redis_http_test`
    - `integration_redis_pubsub_test`
    - `integration_redis_socket_test`
    - `websocket_raw_test`
-   - Uses real redis-web process startup and Redis interactions.
+   - Uses real redis-web process startup and Redis interactions. Redis-dependent tests skip when Redis is unreachable instead of failing.
 
 ## Quick commands
 
@@ -34,7 +35,7 @@ cargo test --test config_test --test handler_test \
   --test functional_interface_mapping_test --test functional_http_contract_test --test functional_ws_contract_test
 
 # Integration only (Redis/process/socket)
-cargo test --test integration_process_boot_test --test integration_redis_http_test \
+cargo test --test harness_test --test integration_process_boot_test --test integration_redis_http_test \
   --test integration_redis_pubsub_test --test integration_redis_socket_test --test websocket_raw_test
 
 # Compile regression guard for all integration-test crates
@@ -62,5 +63,5 @@ make ci_local
 ## Requirements
 
 - Functional tier: no Redis required.
-- Integration tier: Redis on `127.0.0.1:6379`.
+- Integration tier: Redis on `127.0.0.1:6379` by default. Override with `REDIS_TEST_HOST`/`REDIS_TEST_PORT` (or `REDIS_HOST`/`REDIS_PORT`); tests skip when Redis is unreachable.
 - For UNIX socket integration tests: `redis-server` on `PATH` (preferred) or Docker available.

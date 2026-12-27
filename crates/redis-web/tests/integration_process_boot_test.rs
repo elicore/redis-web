@@ -3,12 +3,16 @@ mod support;
 use reqwest::Client;
 use std::fs;
 use support::process_harness::{
-    ensure_redis_web_debug_binaries, redis_web_binary_path, webdis_binary_path, TestServer,
+    ensure_redis_web_debug_binaries, redis_test_host, redis_test_port, redis_web_binary_path,
+    skip_if_no_redis, webdis_binary_path, TestServer,
 };
 use tempfile::{Builder, TempDir};
 
 #[tokio::test]
 async fn test_basic_get_set() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = TestServer::new().await;
     let client = Client::new();
 
@@ -34,6 +38,11 @@ async fn test_basic_get_set() {
 
 #[tokio::test]
 async fn test_env_var_expansion_end_to_end() {
+    if skip_if_no_redis().await {
+        return;
+    }
+    let redis_host = redis_test_host();
+    let redis_port = redis_test_port().to_string();
     let config_content = serde_json::json!({
         "redis_host": "$REDIS_HOST",
         "redis_port": "$REDIS_PORT",
@@ -52,7 +61,7 @@ async fn test_env_var_expansion_end_to_end() {
     let server = TestServer::spawn_with_config_and_env(
         config_file,
         config_content,
-        &[("REDIS_HOST", "127.0.0.1"), ("REDIS_PORT", "6379")],
+        &[("REDIS_HOST", &redis_host), ("REDIS_PORT", &redis_port)],
     )
     .await;
 

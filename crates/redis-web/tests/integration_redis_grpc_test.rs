@@ -3,7 +3,10 @@
 mod support;
 
 use redis_web_runtime::grpc::proto::{self, redis_gateway_client::RedisGatewayClient};
-use support::process_harness::{redis_publish, GrpcTestServer};
+use support::process_harness::{
+    redis_publish, redis_test_host, redis_test_port, skip_if_no_redis, wait_for_redis_subscriber,
+    GrpcTestServer,
+};
 use tempfile::Builder;
 use tokio_stream::StreamExt;
 use tonic::transport::Endpoint;
@@ -16,6 +19,9 @@ use tonic_reflection::pb::v1::{
 
 #[tokio::test]
 async fn test_grpc_execute_and_health_service() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = GrpcTestServer::new().await;
     let endpoint = format!("http://127.0.0.1:{}", server.port);
 
@@ -57,6 +63,9 @@ async fn test_grpc_execute_and_health_service() {
 
 #[tokio::test]
 async fn test_grpc_subscribe_stream_receives_pubsub_messages() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = GrpcTestServer::new().await;
     let endpoint = format!("http://127.0.0.1:{}", server.port);
     let mut client = RedisGatewayClient::connect(endpoint).await.unwrap();
@@ -69,12 +78,11 @@ async fn test_grpc_subscribe_stream_receives_pubsub_messages() {
         .unwrap()
         .into_inner();
 
-    tokio::spawn(async {
-        for _ in 0..10 {
-            redis_publish("grpc-subscribe", "hello-stream").await;
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-    });
+    assert!(
+        wait_for_redis_subscriber("grpc-subscribe", std::time::Duration::from_secs(5)).await,
+        "server did not subscribe to grpc-subscribe in time"
+    );
+    redis_publish("grpc-subscribe", "hello-stream").await;
 
     let event = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
         .await
@@ -111,8 +119,8 @@ async fn test_grpc_reflection_can_be_enabled() {
         .tempfile()
         .expect("temp config should exist");
     let config_content = serde_json::json!({
-        "redis_host": "127.0.0.1",
-        "redis_port": 6379,
+        "redis_host": redis_test_host(),
+        "redis_port": redis_test_port(),
         "transport_mode": "grpc",
         "grpc": {
             "host": "127.0.0.1",

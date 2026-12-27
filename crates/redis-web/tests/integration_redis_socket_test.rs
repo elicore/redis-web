@@ -6,7 +6,9 @@ use support::process_harness::{RedisUnixSocketServer, TestServer};
 #[cfg(unix)]
 #[tokio::test]
 async fn test_unix_socket_basic_connectivity() {
-    let redis = RedisUnixSocketServer::start().await;
+    let Some(redis) = RedisUnixSocketServer::start().await else {
+        return;
+    };
 
     let config_content = serde_json::json!({
         "redis_socket": redis.socket_path().display().to_string(),
@@ -50,7 +52,9 @@ async fn test_unix_socket_basic_connectivity() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_unix_socket_precedence_over_tcp() {
-    let redis = RedisUnixSocketServer::start().await;
+    let Some(redis) = RedisUnixSocketServer::start().await else {
+        return;
+    };
 
     let config_content = serde_json::json!({
         "redis_host": "192.0.2.1",

@@ -324,4 +324,162 @@ mod tests {
 
         assert!(!acl.check_auth(&auth, "GET"));
     }
+
+    #[test]
+    fn auth_only_rule_matches_without_client_ip() {
+        let acl = Acl::new(Some(vec![rule(
+            None,
+            Some("user:password"),
+            Some(&["*"]),
+            None,
+        )]))
+        .unwrap();
+
+        let valid = AuthContext {
+            client_ip: None,
+            authorization: Some(basic_auth("user", "password")),
+        };
+        let missing = AuthContext {
+            client_ip: None,
+            authorization: None,
+        };
+
+        assert!(acl.check_auth(&valid, "GET"));
+        assert!(!acl.check_auth(&missing, "GET"));
+    }
+
+    #[test]
+    fn malformed_authorization_headers_never_match_basic_auth_rule() {
+        use base64::{engine::general_purpose, Engine as _};
+
+        let acl = Acl::new(Some(vec![rule(
+            None,
+            Some("user:password"),
+            Some(&["*"]),
+            None,
+        )]))
+        .unwrap();
+
+        let valid = basic_auth("user", "password");
+        let non_utf8 = format!(
+            "Basic {}",
+            general_purpose::STANDARD.encode([0xff_u8, 0xfe, 0xfd])
+        );
+        let cases = [
+            ("missing header", None, false),
+            ("empty header", Some(String::new()), false),
+            (
+                "raw credentials without scheme",
+                Some("user:password".to_string()),
+                false,
+            ),
+            ("wrong scheme", Some(format!("Bearer {valid}")), false),
+            (
+                "lowercase scheme",
+                Some(valid.replacen("Basic ", "basic ", 1)),
+                false,
+            ),
+            (
+                "invalid base64",
+                Some("Basic !!!not-base64!!!".to_string()),
+                false,
+            ),
+            (
+                "missing base64 padding",
+                Some("Basic dXNlcjpwYXNzd29yZA".to_string()),
+                false,
+            ),
+            ("non-utf8 credentials", Some(non_utf8), false),
+            (
+                "wrong credentials",
+                Some(basic_auth("user", "wrong")),
+                false,
+            ),
+            ("valid header", Some(valid), true),
+        ];
+
+        for (name, header, expected) in cases {
+            assert_eq!(
+                acl.check(ip(127, 0, 0, 1), "GET", header.as_deref()),
+                expected,
+                "case: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_ip_rules_match_exact_address_only() {
+        let cases = [
+            ("plain ipv4", "10.1.2.3", ip(10, 1, 2, 3), ip(10, 1, 2, 4)),
+            (
+                "plain ipv6",
+                "2001:db8::1",
+                "2001:db8::1".parse::<IpAddr>().unwrap(),
+                "2001:db8::2".parse::<IpAddr>().unwrap(),
+            ),
+        ];
+
+        for (name, configured, matching, other) in cases {
+            let acl =
+                Acl::new(Some(vec![rule(Some(configured), None, Some(&["*"]), None)])).unwrap();
+
+            assert!(acl.check(matching, "GET", None), "case: {name} matching");
+            assert!(!acl.check(other, "GET", None), "case: {name} non-matching");
+        }
+    }
+
+    #[test]
+    fn wildcard_enable_disable_ordering_is_locked() {
+        struct Case {
+            name: &'static str,
+            rules: Vec<AclConfig>,
+            checks: &'static [(&'static str, bool)],
+        }
+
+        let cases = [
+            Case {
+                name: "disabled wildcard then enabled command in same rule",
+                rules: vec![rule(None, None, Some(&["GET"]), Some(&["*"]))],
+                checks: &[
+                    ("GET", true),
+                    ("get", true),
+                    ("SET", false),
+                    ("FLUSHALL", false),
+                ],
+            },
+            Case {
+                name: "enabled wildcard supersedes disabled command in same rule",
+                rules: vec![rule(None, None, Some(&["*"]), Some(&["GET"]))],
+                checks: &[("GET", true), ("SET", true)],
+            },
+            Case {
+                name: "catch-all deny rule then explicit allow rule",
+                rules: vec![
+                    rule(None, None, None, Some(&["*"])),
+                    rule(None, None, Some(&["GET"]), Some(&["*"])),
+                ],
+                checks: &[("GET", true), ("get", true), ("SET", false)],
+            },
+            Case {
+                name: "catch-all allow rule then explicit deny rule",
+                rules: vec![
+                    rule(None, None, Some(&["*"]), None),
+                    rule(None, None, None, Some(&["GET"])),
+                ],
+                checks: &[("GET", false), ("SET", true)],
+            },
+        ];
+
+        for case in cases {
+            let acl = Acl::new(Some(case.rules)).unwrap();
+            for &(command, expected) in case.checks {
+                assert_eq!(
+                    acl.check(ip(127, 0, 0, 1), command, None),
+                    expected,
+                    "case '{}' command {command}",
+                    case.name
+                );
+            }
+        }
+    }
 }

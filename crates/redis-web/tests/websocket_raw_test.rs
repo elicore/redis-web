@@ -3,12 +3,15 @@
 mod support;
 
 use futures_util::{SinkExt, StreamExt};
-use support::process_harness::TestServer;
+use support::process_harness::{skip_if_no_redis, TestServer};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::protocol::Message;
 
 #[tokio::test]
 async fn test_websocket_raw_basic() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = TestServer::new().await;
     let url = format!("ws://127.0.0.1:{}/.raw", server.port);
 
@@ -35,6 +38,9 @@ async fn test_websocket_raw_basic() {
 
 #[tokio::test]
 async fn test_websocket_raw_streaming_and_error() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = TestServer::new().await;
     let url = format!("ws://127.0.0.1:{}/.raw", server.port);
     let (mut ws_stream, _) = connect_async(url).await.unwrap();
@@ -61,6 +67,9 @@ async fn test_websocket_raw_streaming_and_error() {
 
 #[tokio::test]
 async fn test_websocket_raw_rejects_oversized_resp_length_and_stays_alive() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = TestServer::new().await;
     let url = format!("ws://127.0.0.1:{}/.raw", server.port);
     let (mut ws_stream, _) = connect_async(url).await.unwrap();

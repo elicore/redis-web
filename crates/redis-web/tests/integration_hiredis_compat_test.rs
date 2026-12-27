@@ -5,7 +5,9 @@ mod support;
 use reqwest::Client;
 use serde_json::json;
 use std::time::Duration;
-use support::process_harness::{redis_publish, TestServer};
+use support::process_harness::{
+    redis_publish, redis_test_host, redis_test_port, skip_if_no_redis, TestServer,
+};
 use tokio::time::sleep;
 
 fn resp_command(parts: &[&str]) -> Vec<u8> {
@@ -115,8 +117,8 @@ async fn spawn_server_with_compat_config(config: serde_json::Value) -> TestServe
 
 fn compat_enabled_config() -> serde_json::Value {
     json!({
-        "redis_host": "127.0.0.1",
-        "redis_port": 6379,
+        "redis_host": redis_test_host(),
+        "redis_port": redis_test_port(),
         "http_host": "127.0.0.1",
         "http_port": 0,
         "database": 0,
@@ -132,6 +134,9 @@ fn compat_enabled_config() -> serde_json::Value {
 
 #[tokio::test]
 async fn test_compat_bridge_is_not_mounted_by_default() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = TestServer::new().await;
     let client = Client::new();
 
@@ -151,6 +156,9 @@ async fn test_compat_bridge_is_not_mounted_by_default() {
 
 #[tokio::test]
 async fn test_compat_session_command_roundtrip() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = spawn_server_with_compat_config(compat_enabled_config()).await;
     let client = Client::new();
 
@@ -196,6 +204,9 @@ async fn test_compat_session_command_roundtrip() {
 
 #[tokio::test]
 async fn test_compat_raw_rejects_oversized_resp_length_and_stays_alive() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = spawn_server_with_compat_config(compat_enabled_config()).await;
     let client = Client::new();
 
@@ -231,9 +242,12 @@ async fn test_compat_raw_rejects_oversized_resp_length_and_stays_alive() {
 
 #[tokio::test]
 async fn test_compat_session_prefix_normalized_mount_path() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = spawn_server_with_compat_config(json!({
-        "redis_host": "127.0.0.1",
-        "redis_port": 6379,
+        "redis_host": redis_test_host(),
+        "redis_port": redis_test_port(),
         "http_host": "127.0.0.1",
         "http_port": 0,
         "database": 0,
@@ -275,9 +289,12 @@ async fn test_compat_session_prefix_normalized_mount_path() {
 
 #[tokio::test]
 async fn test_compat_command_pipeline_limit() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = spawn_server_with_compat_config(json!({
-        "redis_host": "127.0.0.1",
-        "redis_port": 6379,
+        "redis_host": redis_test_host(),
+        "redis_port": redis_test_port(),
         "http_host": "127.0.0.1",
         "http_port": 0,
         "database": 0,
@@ -313,9 +330,12 @@ async fn test_compat_command_pipeline_limit() {
 
 #[tokio::test]
 async fn test_compat_session_limit_and_ttl_cleanup() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = spawn_server_with_compat_config(json!({
-        "redis_host": "127.0.0.1",
-        "redis_port": 6379,
+        "redis_host": redis_test_host(),
+        "redis_port": redis_test_port(),
         "http_host": "127.0.0.1",
         "http_port": 0,
         "database": 0,
@@ -356,6 +376,9 @@ async fn test_compat_session_limit_and_ttl_cleanup() {
 
 #[tokio::test]
 async fn test_compat_forbidden_command_and_auth() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let mut config = compat_enabled_config();
     config.as_object_mut().unwrap().insert(
         "acl".to_string(),
@@ -409,6 +432,9 @@ async fn test_compat_forbidden_command_and_auth() {
 
 #[tokio::test]
 async fn test_compat_acl_denial_matches_http_contract() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let mut config = compat_enabled_config();
     config
         .as_object_mut()
@@ -465,6 +491,9 @@ async fn test_compat_acl_denial_matches_http_contract() {
 
 #[tokio::test]
 async fn test_compat_stream_pubsub_message() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = spawn_server_with_compat_config(compat_enabled_config()).await;
     let client = Client::new();
 

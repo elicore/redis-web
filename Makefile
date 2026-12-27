@@ -79,7 +79,7 @@ test_integration:
 	$(MAKE) test_integration_core
 
 test_integration_core:
-	cargo test -p redis-web --test integration_process_boot_test --test integration_redis_http_test --test integration_redis_pubsub_test --test integration_redis_socket_test --test websocket_raw_test
+	cargo test -p redis-web --test harness_test --test integration_process_boot_test --test integration_redis_http_test --test integration_redis_pubsub_test --test integration_redis_socket_test --test websocket_raw_test
 
 test_grpc:
 	cargo test -p redis-web --features grpc --test functional_grpc_contract_test --test integration_redis_grpc_test

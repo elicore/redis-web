@@ -273,8 +273,14 @@ Cross-origin CSRF protection:
   are rejected unconditionally, even if `X-Requested-With` is present, so
   wildcard CORS cannot be combined with a browser CSRF bypass.
 - Compat state-changing endpoints (`POST /__compat/session`,
-  `DELETE /__compat/session/{id}`, `POST /__compat/cmd/{id}.raw`, and the
-  WebSocket upgrade) apply the same cross-origin gate.
+  `DELETE /__compat/session/{id}`, `POST /__compat/cmd/{id}.raw`) apply the
+  same cross-origin gate.
+- WebSocket upgrades (`/.json`, `/.raw`, and `/__compat/ws/{id}`) allow
+  cross-origin browser clients whose `Origin` matches an entry explicitly
+  listed in `cors.allowed_origins`; browsers cannot attach
+  `X-Requested-With` to a WebSocket handshake. `"*"` does not authorize
+  cross-origin WebSocket upgrades, and same-origin or origin-less clients
+  remain allowed.
 
 ## Hiredis Compat Bridge
 

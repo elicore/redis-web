@@ -39,10 +39,10 @@ fn auth_allowlist() -> Vec<AclConfig> {
     ]
 }
 
-fn basic_auth_header(user: &str, password: &str) -> String {
+fn basic_auth_header(user: &str, credential: &str) -> String {
     format!(
         "Basic {}",
-        general_purpose::STANDARD.encode(format!("{user}:{password}"))
+        general_purpose::STANDARD.encode(format!("{user}:{credential}"))
     )
 }
 

@@ -219,9 +219,16 @@ async fn reconcile_subscriptions(
     }
 }
 
+fn request_reconcile(cmd_tx: &mpsc::Sender<Command>, kind: Command) -> Result<(), ()> {
+    match cmd_tx.try_send(kind) {
+        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
+        Err(mpsc::error::TrySendError::Closed(_)) => Err(()),
+    }
+}
+
 async fn run_pubsub_loop(
     connector: Arc<dyn PubSubConnector>,
-    mut cmd_rx: mpsc::UnboundedReceiver<Command>,
+    mut cmd_rx: mpsc::Receiver<Command>,
     channels: Arc<Mutex<HashMap<String, ChannelEntry>>>,
     reconnect_delay: Duration,
     poll_interval: Duration,
@@ -283,9 +290,10 @@ async fn run_pubsub_loop(
 /// and increment a per-channel reference count. Dropping the last subscription removes
 /// the entry and enqueues an `Unsubscribe` command.
 pub(crate) struct PubSubManager {
-    // Intentionally unbounded so `PubSubSubscription::drop` can enqueue cleanup
-    // without blocking; the channel map itself is capped by `max_channels`.
-    cmd_tx: mpsc::UnboundedSender<Command>,
+    // Capacity-1 signal channel: commands only wake the loop to reconcile
+    // against `channels`, so extra notifications coalesce (and `Drop` never
+    // blocks on a full queue) instead of growing during a Redis outage.
+    cmd_tx: mpsc::Sender<Command>,
     channels: Arc<Mutex<HashMap<String, ChannelEntry>>>,
     max_channels: usize,
 }
@@ -298,7 +306,7 @@ pub(crate) struct PubSubSubscription {
     channel: String,
     rx: broadcast::Receiver<String>,
     channels: Arc<Mutex<HashMap<String, ChannelEntry>>>,
-    cmd_tx: mpsc::UnboundedSender<Command>,
+    cmd_tx: mpsc::Sender<Command>,
 }
 
 impl PubSubSubscription {
@@ -336,10 +344,9 @@ impl Drop for PubSubSubscription {
         };
         if removed {
             map.remove(&self.channel);
-            if let Err(error) = self.cmd_tx.send(Command::Unsubscribe) {
+            if request_reconcile(&self.cmd_tx, Command::Unsubscribe).is_err() {
                 debug!(
                     channel = %self.channel,
-                    error = ?error,
                     "Failed to enqueue pub/sub unsubscribe: background task closed"
                 );
             }
@@ -369,7 +376,7 @@ impl PubSubManager {
         reconnect_delay: Duration,
         poll_interval: Duration,
     ) -> Self {
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::channel(1);
         let channels: Arc<Mutex<HashMap<String, ChannelEntry>>> =
             Arc::new(Mutex::new(HashMap::new()));
         tokio::spawn(run_pubsub_loop(
@@ -417,10 +424,9 @@ impl PubSubManager {
 
         let (sender, rx) = broadcast::channel(BROADCAST_CAPACITY);
         map.insert(channel.clone(), ChannelEntry { sender, refs: 1 });
-        if let Err(error) = self.cmd_tx.send(Command::Subscribe) {
+        if request_reconcile(&self.cmd_tx, Command::Subscribe).is_err() {
             error!(
                 channel = %channel,
-                error = ?error,
                 "Failed to enqueue pub/sub subscribe: background task closed"
             );
             map.remove(&channel);
@@ -1047,7 +1053,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscribe_with_closed_background_task_logs_and_returns_unavailable() {
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::channel(1);
         drop(cmd_rx);
         let manager = PubSubManager {
             cmd_tx,
@@ -1074,7 +1080,7 @@ mod tests {
 
     #[tokio::test]
     async fn drop_with_closed_background_task_logs_unsubscribe_failure() {
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::channel(1);
         let manager = PubSubManager {
             cmd_tx,
             channels: Arc::new(Mutex::new(HashMap::new())),
@@ -1096,6 +1102,20 @@ mod tests {
             logs.contains("orphan") && logs.contains("background task closed"),
             "expected unsubscribe failure log, got: {logs}"
         );
+    }
+
+    #[tokio::test]
+    async fn reconcile_notifications_are_bounded_and_coalesced() {
+        let (cmd_tx, cmd_rx) = mpsc::channel(1);
+        assert!(request_reconcile(&cmd_tx, Command::Subscribe).is_ok());
+        assert!(request_reconcile(&cmd_tx, Command::Unsubscribe).is_ok());
+        assert_eq!(
+            cmd_rx.len(),
+            1,
+            "extra reconcile signals must coalesce instead of queueing"
+        );
+        drop(cmd_rx);
+        assert!(request_reconcile(&cmd_tx, Command::Subscribe).is_err());
     }
 
     #[test]

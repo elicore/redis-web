@@ -1,4 +1,4 @@
-use crate::handler::{cross_origin_request_rejected, redis_value_to_json, AppState};
+use crate::handler::{cross_origin_websocket_rejected, redis_value_to_json, AppState};
 use crate::pipeline::{auth_context_from_headers, CommandPipeline, CommandPipelineError};
 use axum::{
     extract::{
@@ -21,12 +21,7 @@ fn ws_auth_context(addr: SocketAddr, headers: &HeaderMap) -> AuthContext {
 }
 
 fn ws_csrf_rejected(state: &AppState, headers: &HeaderMap) -> bool {
-    let wildcard_cors = state
-        .cors
-        .allowed_origins
-        .iter()
-        .any(|origin| origin == "*");
-    cross_origin_request_rejected(headers, true, wildcard_cors)
+    cross_origin_websocket_rejected(headers, &state.cors.allowed_origins)
 }
 
 fn cross_origin_forbidden_response() -> Response {

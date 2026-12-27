@@ -1,4 +1,4 @@
-use crate::handler::{cross_origin_request_rejected, AppState};
+use crate::handler::{cross_origin_request_rejected, cross_origin_websocket_rejected, AppState};
 use crate::pipeline::{auth_context_from_headers, CommandPipeline, CommandPipelineError};
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -779,7 +779,7 @@ pub(crate) async fn ws_raw(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    if csrf_rejected(&state, &headers) {
+    if cross_origin_websocket_rejected(&headers, &state.cors.allowed_origins) {
         return cross_origin_forbidden_response();
     }
 

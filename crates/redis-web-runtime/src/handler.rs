@@ -446,6 +446,31 @@ fn request_parse_error_message(error: &RequestParseError) -> String {
 
 const CSRF_PROTECTION_HEADER: &str = "x-requested-with";
 
+/// Rejects cross-origin WebSocket upgrades unless the browser's `Origin` is
+/// explicitly listed in `cors.allowed_origins`. Browsers cannot attach a
+/// custom header to a WebSocket handshake, so the allowlist entry is the gate.
+pub(crate) fn cross_origin_websocket_rejected(
+    headers: &HeaderMap,
+    allowed_origins: &[String],
+) -> bool {
+    if !is_cross_origin(headers) {
+        return false;
+    }
+    if let Some(origin) = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+    {
+        if allowed_origins
+            .iter()
+            .any(|allowed| allowed != "*" && allowed == origin)
+        {
+            return false;
+        }
+    }
+    let wildcard_cors = allowed_origins.iter().any(|origin| origin == "*");
+    cross_origin_request_rejected(headers, true, wildcard_cors)
+}
+
 pub(crate) fn cross_origin_request_rejected(
     headers: &HeaderMap,
     state_may_change: bool,

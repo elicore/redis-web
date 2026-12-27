@@ -162,11 +162,11 @@ mod tests {
         IpAddr::V4(Ipv4Addr::new(a, b, c, d))
     }
 
-    fn basic_auth(user: &str, password: &str) -> String {
+    fn basic_auth(user: &str, credential: &str) -> String {
         use base64::{engine::general_purpose, Engine as _};
         format!(
             "Basic {}",
-            general_purpose::STANDARD.encode(format!("{user}:{password}"))
+            general_purpose::STANDARD.encode(format!("{user}:{credential}"))
         )
     }
 

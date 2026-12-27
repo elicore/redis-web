@@ -161,3 +161,63 @@ async fn test_ws_upgrade_allows_cross_origin_with_csrf_header() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_ws_upgrade_allows_explicitly_allowed_origin_without_header() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let mut cfg = functional_config();
+    cfg.websockets = true;
+    cfg.cors = Some(redis_web_core::config::CorsConfig {
+        allowed_origins: vec!["https://app.example".to_string()],
+    });
+    let server = FunctionalServer::spawn(cfg, executor).await;
+
+    for path in [".json", ".raw"] {
+        let mut denied = format!("ws://{}/{path}", server.addr)
+            .into_client_request()
+            .unwrap();
+        denied
+            .headers_mut()
+            .insert("origin", "https://evil.example".parse().unwrap());
+        let response = match connect_async(denied).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => response,
+            other => panic!("expected 403 for disallowed origin on {path}, got {other:?}"),
+        };
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "{path} must reject origins outside cors.allowed_origins"
+        );
+
+        let mut request = format!("ws://{}/{path}", server.addr)
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("origin", "https://app.example".parse().unwrap());
+        let (mut ws_stream, _) = connect_async(request)
+            .await
+            .unwrap_or_else(|error| panic!("{path} allowed-origin upgrade failed: {error}"));
+
+        if path == ".json" {
+            ws_stream
+                .send(Message::Text(r#"["PING"]"#.into()))
+                .await
+                .unwrap();
+        } else {
+            ws_stream
+                .send(Message::Binary(b"*1\r\n$4\r\nPING\r\n".to_vec().into()))
+                .await
+                .unwrap();
+        }
+        let msg = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
+            .await
+            .expect("timed out waiting for WS response")
+            .expect("WS stream ended")
+            .expect("WS response error");
+        assert!(
+            !msg.into_data().is_empty(),
+            "{path} should respond after allowed-origin upgrade without X-Requested-With"
+        );
+    }
+}

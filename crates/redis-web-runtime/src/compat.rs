@@ -801,6 +801,27 @@ pub(crate) async fn ws_raw(
     ws.on_upgrade(move |socket| handle_ws(socket, state, session, auth, max_pipeline_commands))
 }
 
+struct AbortTaskOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortTaskOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn forward_ws_outbound<S>(mut sender: S, mut rx: mpsc::Receiver<Message>)
+where
+    S: futures::Sink<Message> + Unpin,
+{
+    while let Some(msg) = rx.recv().await {
+        let is_close = matches!(&msg, Message::Close(_));
+        if sender.send(msg).await.is_err() || is_close {
+            break;
+        }
+    }
+    let _ = sender.close().await;
+}
+
 async fn handle_ws(
     socket: WebSocket,
     state: Arc<AppState>,
@@ -808,32 +829,30 @@ async fn handle_ws(
     auth: AuthContext,
     max_pipeline_commands: usize,
 ) {
-    let (mut sender, mut receiver) = socket.split();
-    let (tx, mut rx) = mpsc::channel::<Message>(128);
+    let (sender, mut receiver) = socket.split();
+    let (tx, rx) = mpsc::channel::<Message>(128);
 
-    tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            if sender.send(msg).await.is_err() {
-                break;
-            }
-        }
-    });
+    tokio::spawn(forward_ws_outbound(sender, rx));
 
     let mut push_rx = session.subscribe_receiver();
     let tx_push = tx.clone();
-    tokio::spawn(async move {
+    let push_task = tokio::spawn(async move {
         loop {
-            match push_rx.recv().await {
-                Ok(frame) => {
-                    if tx_push.send(Message::Binary(frame.into())).await.is_err() {
-                        break;
+            tokio::select! {
+                _ = tx_push.closed() => break,
+                result = push_rx.recv() => match result {
+                    Ok(frame) => {
+                        if tx_push.send(Message::Binary(frame.into())).await.is_err() {
+                            break;
+                        }
                     }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
     });
+    let _push_task_guard = AbortTaskOnDrop(push_task);
 
     let mut buffer = Vec::new();
     let max_buffer_size = state.max_request_size;
@@ -1070,5 +1089,24 @@ mod tests {
             logs.contains("test_event") && logs.contains("no active subscribers"),
             "expected dropped compat frame debug log, got: {logs}"
         );
+    }
+
+    #[tokio::test]
+    async fn outbound_forwarder_exits_after_close_with_live_pubsub_sender() {
+        use futures::StreamExt;
+
+        let (tx, rx) = mpsc::channel::<Message>(4);
+        let (sink_tx, mut sink_rx) = futures::channel::mpsc::unbounded::<Message>();
+        let handle = tokio::spawn(forward_ws_outbound(sink_tx, rx));
+        let _pubsub_tx = tx.clone();
+
+        tx.send(Message::Close(None)).await.unwrap();
+        let sent = sink_rx.next().await;
+        assert!(matches!(sent, Some(Message::Close(_))));
+
+        tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("outbound forwarder should exit after Close")
+            .expect("forwarder task panicked");
     }
 }

@@ -595,6 +595,12 @@ async fn test_compat_ws_rejects_oversized_buffer_and_closes() {
         }
         other => panic!("expected close frame with code 1009, got: {other:?}"),
     }
+
+    let ended = tokio::time::timeout(Duration::from_secs(2), ws_stream.next()).await;
+    assert!(
+        matches!(ended, Ok(None) | Ok(Some(Err(_)))),
+        "expected closed compat websocket connection, got: {ended:?}"
+    );
 }
 
 #[tokio::test]

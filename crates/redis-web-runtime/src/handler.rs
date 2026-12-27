@@ -182,22 +182,28 @@ async fn process_request(
 
     let auth = auth_context_from_headers(Some(addr.ip()), &headers);
     let pipeline = CommandPipeline::from_state(&state);
-    let mut response = match pipeline.execute(&auth, &parsed.command).await {
-        Ok(val) => format_success_response(&parsed, val, &headers),
-        Err(CommandPipelineError::Forbidden) => json_value_response(
-            StatusCode::FORBIDDEN,
-            json!({"error": "Forbidden"}),
-            parsed.jsonp_callback.as_deref(),
+    let (mut response, is_success) = match pipeline.execute(&auth, &parsed.command).await {
+        Ok(val) => (format_success_response(&parsed, val, &headers), true),
+        Err(CommandPipelineError::Forbidden) => (
+            json_value_response(
+                StatusCode::FORBIDDEN,
+                json!({"error": "Forbidden"}),
+                parsed.jsonp_callback.as_deref(),
+            ),
+            false,
         ),
         Err(CommandPipelineError::Execution(error)) => {
             error!(
                 "Redis command execution failed: command={} db={} client={} error={}",
                 parsed.command.command_name, parsed.command.target_database, addr, error
             );
-            error_response(
-                &error,
-                parsed.output_format,
-                parsed.jsonp_callback.as_deref(),
+            (
+                error_response(
+                    &error,
+                    parsed.output_format,
+                    parsed.jsonp_callback.as_deref(),
+                ),
+                false,
             )
         }
     };
@@ -221,16 +227,14 @@ async fn process_request(
                 );
             }
         }
-    } else if parsed.jsonp_callback.is_none() {
-        // Only apply extension-derived content types when the response didn't already
-        // define its own `Content-Type`. This avoids incorrectly overwriting error
-        // responses (e.g. JSON error bodies) with image/* content types.
-        if response.headers().get(header::CONTENT_TYPE).is_none() {
-            if let Some(ct) = parsed.extension_content_type {
-                response
-                    .headers_mut()
-                    .insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
-            }
+    } else if parsed.jsonp_callback.is_none() && is_success {
+        // Extension-derived content types override the success formatter's default
+        // `text/plain` (e.g. `.png` => `image/png`), but never touch error responses
+        // (e.g. JSON ACL/cross-origin errors) or JSONP content types.
+        if let Some(ct) = parsed.extension_content_type {
+            response
+                .headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
         }
     }
 

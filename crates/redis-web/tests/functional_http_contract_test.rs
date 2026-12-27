@@ -2,7 +2,7 @@ mod support;
 
 #[cfg(feature = "compat")]
 use redis_web_core::config::CompatHiRedisConfig;
-use redis_web_core::config::CorsConfig;
+use redis_web_core::config::{AclConfig, CorsConfig};
 use reqwest::Client;
 use std::sync::Arc;
 use std::time::Duration;
@@ -586,4 +586,61 @@ async fn test_expanded_read_only_allowlist_stays_accessible_cross_origin() {
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::OK, "{command}");
     }
+}
+
+#[tokio::test]
+async fn test_png_extension_content_type_on_success_and_json_error_unchanged() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let server = FunctionalServer::spawn(functional_config(), executor).await;
+    let client = Client::new();
+
+    let png_bytes = b"\x89PNG\r\n\x1a\nstub-png-bytes".to_vec();
+    let set = client
+        .put(format!("http://{}/SET/logo", server.addr))
+        .body(png_bytes.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(set.status(), reqwest::StatusCode::OK);
+
+    let resp = client
+        .get(format!("http://{}/GET/logo.png", server.addr))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(resp.headers()[reqwest::header::CONTENT_TYPE], "image/png");
+    assert_eq!(resp.bytes().await.unwrap().as_ref(), png_bytes.as_slice());
+
+    let override_resp = client
+        .get(format!(
+            "http://{}/GET/logo.png?type=application/pdf",
+            server.addr
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        override_resp.headers()[reqwest::header::CONTENT_TYPE],
+        "application/pdf"
+    );
+
+    let mut denied_cfg = functional_config();
+    denied_cfg.acl = Some(vec![AclConfig {
+        http_basic_auth: None,
+        ip: None,
+        enabled: None,
+        disabled: Some(vec!["GET".to_string()]),
+    }]);
+    let denied = FunctionalServer::spawn(denied_cfg, Arc::new(ScriptedStubExecutor::new())).await;
+    let error = client
+        .get(format!("http://{}/GET/logo.png", denied.addr))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(error.status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(
+        error.headers()[reqwest::header::CONTENT_TYPE],
+        "application/json"
+    );
 }

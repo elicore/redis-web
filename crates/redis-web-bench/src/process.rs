@@ -149,13 +149,18 @@ fn ensure_binary_for_mode(workspace_root: &Path, mode: TransportMode) -> Result<
         return Ok(());
     }
 
-    let status = Command::new("cargo")
+    let mut command = Command::new("cargo");
+    command
         .arg("build")
         .arg("-p")
         .arg("redis-web")
         .arg("--bin")
         .arg(bin_name)
-        .arg("--release")
+        .arg("--release");
+    if mode == TransportMode::Grpc {
+        command.arg("--features").arg("grpc");
+    }
+    let status = command
         .current_dir(workspace_root)
         .status()
         .with_context(|| format!("failed to build {bin_name} benchmark target"))?;

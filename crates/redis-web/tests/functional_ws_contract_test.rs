@@ -6,6 +6,7 @@ use std::time::Duration;
 use support::router_harness::{functional_config, FunctionalServer};
 use support::stub_executor::ScriptedStubExecutor;
 use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::Message;
 
 #[tokio::test]
@@ -71,4 +72,92 @@ async fn test_raw_ws_rejects_oversized_buffer_and_closes() {
         matches!(ended, Ok(None) | Ok(Some(Err(_)))),
         "expected closed connection, got: {ended:?}"
     );
+}
+
+#[tokio::test]
+async fn test_ws_upgrades_reject_cross_origin_without_csrf_header() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let mut cfg = functional_config();
+    cfg.websockets = true;
+    let server = FunctionalServer::spawn(cfg, executor).await;
+
+    for path in [".json", ".raw"] {
+        let mut request = format!("ws://{}/{path}", server.addr)
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("origin", "https://evil.example".parse().unwrap());
+        let result = connect_async(request).await;
+        let response = match result {
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => response,
+            other => panic!("expected HTTP 403 for cross-origin {path} upgrade, got {other:?}"),
+        };
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "{path} cross-origin upgrade must be rejected"
+        );
+
+        let mut request = format!("ws://{}/{path}", server.addr)
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("sec-fetch-site", "same-site".parse().unwrap());
+        let result = connect_async(request).await;
+        let response = match result {
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => response,
+            other => panic!("expected HTTP 403 for same-site {path} upgrade, got {other:?}"),
+        };
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "{path} same-site upgrade must be rejected"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_ws_upgrade_allows_cross_origin_with_csrf_header() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let mut cfg = functional_config();
+    cfg.websockets = true;
+    let server = FunctionalServer::spawn(cfg, executor).await;
+
+    for path in [".json", ".raw"] {
+        let mut request = format!("ws://{}/{path}", server.addr)
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("origin", "https://app.example".parse().unwrap());
+        request
+            .headers_mut()
+            .insert("x-requested-with", "redis-web".parse().unwrap());
+        let (mut ws_stream, _) = connect_async(request)
+            .await
+            .unwrap_or_else(|error| panic!("{path} upgrade with CSRF header failed: {error}"));
+
+        if path == ".json" {
+            ws_stream
+                .send(Message::Text(r#"["PING"]"#.into()))
+                .await
+                .unwrap();
+        } else {
+            ws_stream
+                .send(Message::Binary(b"*1\r\n$4\r\nPING\r\n".to_vec().into()))
+                .await
+                .unwrap();
+        }
+        let msg = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
+            .await
+            .expect("timed out waiting for WS response")
+            .expect("WS stream ended")
+            .expect("WS response error");
+        assert!(
+            !msg.into_data().is_empty(),
+            "{path} should respond after allowed upgrade"
+        );
+    }
 }

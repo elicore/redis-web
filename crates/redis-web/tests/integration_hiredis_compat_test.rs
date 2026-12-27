@@ -2,6 +2,7 @@
 
 mod support;
 
+use futures_util::{SinkExt, StreamExt};
 use reqwest::Client;
 use serde_json::json;
 use std::time::Duration;
@@ -9,6 +10,8 @@ use support::process_harness::{
     redis_publish, redis_test_host, redis_test_port, skip_if_no_redis, TestServer,
 };
 use tokio::time::sleep;
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::protocol::Message;
 
 fn resp_command(parts: &[&str]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -547,5 +550,105 @@ async fn test_compat_stream_pubsub_message() {
     assert!(
         text.contains(payload),
         "expected payload in stream frame, got: {text:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_compat_ws_rejects_oversized_buffer_and_closes() {
+    if skip_if_no_redis().await {
+        return;
+    }
+    let mut config = compat_enabled_config();
+    config
+        .as_object_mut()
+        .unwrap()
+        .insert("http_max_request_size".to_string(), json!(64));
+    let server = spawn_server_with_compat_config(config).await;
+    let client = Client::new();
+    let body = create_compat_session(&client, server.port).await;
+    let compat_id = body["id"].as_str().expect("id missing").to_string();
+
+    let (mut ws_stream, _) = connect_async(format!(
+        "ws://127.0.0.1:{}/__compat/ws/{}",
+        server.port, compat_id
+    ))
+    .await
+    .expect("compat websocket connect failed");
+
+    ws_stream
+        .send(Message::Binary(
+            b"*2\r\n$4\r\nECHO\r\n$100\r\n".to_vec().into(),
+        ))
+        .await
+        .unwrap();
+    ws_stream
+        .send(Message::Binary(vec![b'a'; 50].into()))
+        .await
+        .unwrap();
+
+    let first = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
+        .await
+        .expect("server did not close oversized compat websocket buffer");
+    match first {
+        Some(Ok(Message::Close(Some(frame)))) => {
+            assert_eq!(u16::from(frame.code), 1009);
+        }
+        other => panic!("expected close frame with code 1009, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_compat_ws_enforces_pipeline_command_limit() {
+    if skip_if_no_redis().await {
+        return;
+    }
+    let server = spawn_server_with_compat_config(json!({
+        "redis_host": redis_test_host(),
+        "redis_port": redis_test_port(),
+        "http_host": "127.0.0.1",
+        "http_port": 0,
+        "database": 0,
+        "compat_hiredis": {
+            "enabled": true,
+            "path_prefix": "/__compat",
+            "session_ttl_sec": 300,
+            "max_sessions": 1024,
+            "max_pipeline_commands": 1
+        }
+    }))
+    .await;
+    let client = Client::new();
+    let body = create_compat_session(&client, server.port).await;
+    let compat_id = body["id"].as_str().expect("id missing").to_string();
+
+    let (mut ws_stream, _) = connect_async(format!(
+        "ws://127.0.0.1:{}/__compat/ws/{}",
+        server.port, compat_id
+    ))
+    .await
+    .expect("compat websocket connect failed");
+
+    let mut pipeline = resp_command(&["ECHO", "one"]);
+    pipeline.extend(resp_command(&["ECHO", "two"]));
+    ws_stream
+        .send(Message::Binary(pipeline.into()))
+        .await
+        .unwrap();
+
+    let mut saw_limit_error = false;
+    for _ in 0..2 {
+        let msg = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
+            .await
+            .expect("timed out waiting for compat websocket frames")
+            .expect("compat websocket ended")
+            .expect("compat websocket frame error");
+        if msg.into_data().as_ref() == b"-ERR Pipelined command limit exceeded\r\n" {
+            saw_limit_error = true;
+            break;
+        }
+    }
+    assert!(
+        saw_limit_error,
+        "expected pipeline command limit error frame"
     );
 }

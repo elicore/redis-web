@@ -499,13 +499,35 @@ fn default_grpc() -> GrpcConfig {
     GrpcConfig::default()
 }
 
+fn prune_null_values(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for child in map.values_mut() {
+                prune_null_values(child);
+            }
+            map.retain(|_, child| !child.is_null());
+        }
+        Value::Array(items) => {
+            for item in items {
+                prune_null_values(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn decorate_config_map(
-    mut map: Map<String, Value>,
+    map: Map<String, Value>,
     schema_ref: &str,
     key_order: &[&str],
 ) -> Map<String, Value> {
+    let mut root = Value::Object(map);
+    prune_null_values(&mut root);
+    let mut map = match root {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
     map.insert("$schema".to_string(), Value::String(schema_ref.to_string()));
-    map.retain(|_, v| !v.is_null());
 
     let mut ordered = Map::new();
     let mut remaining: BTreeMap<String, Value> = map.into_iter().collect();

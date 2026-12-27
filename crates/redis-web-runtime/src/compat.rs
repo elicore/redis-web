@@ -1,7 +1,7 @@
 use crate::handler::{cross_origin_request_rejected, AppState};
 use crate::pipeline::{auth_context_from_headers, CommandPipeline, CommandPipelineError};
 use axum::body::{Body, Bytes};
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -363,11 +363,8 @@ impl CompatSession {
                         cmd.args,
                     )
                     .await;
-                    if let Err(error) = cmd.responder.send(result) {
-                        debug!(
-                            error = ?error,
-                            "Dropping compat pub/sub response: requester closed"
-                        );
+                    if cmd.responder.send(result).is_err() {
+                        debug!("Dropping compat pub/sub response: requester closed");
                     }
                 }
 
@@ -454,10 +451,9 @@ fn broadcast_to_compat_clients(
 ) -> bool {
     match push_tx.send(frame) {
         Ok(_) => true,
-        Err(error) => {
+        Err(_) => {
             debug!(
                 event,
-                error = ?error,
                 "Dropping compat pub/sub frame: no active subscribers"
             );
             false
@@ -800,8 +796,9 @@ pub(crate) async fn ws_raw(
     };
 
     let auth = auth_context_from_headers(Some(addr.ip()), &headers);
+    let max_pipeline_commands = manager.settings().max_pipeline_commands;
 
-    ws.on_upgrade(move |socket| handle_ws(socket, state, session, auth))
+    ws.on_upgrade(move |socket| handle_ws(socket, state, session, auth, max_pipeline_commands))
 }
 
 async fn handle_ws(
@@ -809,6 +806,7 @@ async fn handle_ws(
     state: Arc<AppState>,
     session: Arc<CompatSession>,
     auth: AuthContext,
+    max_pipeline_commands: usize,
 ) {
     let (mut sender, mut receiver) = socket.split();
     let (tx, mut rx) = mpsc::channel::<Message>(128);
@@ -838,14 +836,27 @@ async fn handle_ws(
     });
 
     let mut buffer = Vec::new();
+    let max_buffer_size = state.max_request_size;
     while let Some(next) = receiver.next().await {
         let Ok(message) = next else {
             return;
         };
 
         match message {
-            Message::Binary(data) => buffer.extend_from_slice(&data),
-            Message::Text(text) => buffer.extend_from_slice(text.as_bytes()),
+            Message::Binary(data) => {
+                if buffer.len().saturating_add(data.len()) > max_buffer_size {
+                    close_oversized_compat(&tx).await;
+                    return;
+                }
+                buffer.extend_from_slice(&data);
+            }
+            Message::Text(text) => {
+                if buffer.len().saturating_add(text.len()) > max_buffer_size {
+                    close_oversized_compat(&tx).await;
+                    return;
+                }
+                buffer.extend_from_slice(text.as_bytes());
+            }
             Message::Close(_) => return,
             Message::Ping(payload) => {
                 if tx.send(Message::Pong(payload)).await.is_err() {
@@ -856,9 +867,27 @@ async fn handle_ws(
             _ => continue,
         }
 
+        let mut command_count = 0usize;
         loop {
             match resp::parse_next_command(&mut buffer) {
                 ParsedCommand::Command(args) => {
+                    command_count += 1;
+                    if command_count > max_pipeline_commands {
+                        if tx
+                            .send(Message::Binary(
+                                b"-ERR Pipelined command limit exceeded\r\n".to_vec().into(),
+                            ))
+                            .await
+                            .is_err()
+                        {
+                            debug!(
+                                "Dropping compat WebSocket pipeline error frame: receiver closed"
+                            );
+                            return;
+                        }
+                        buffer.clear();
+                        break;
+                    }
                     let frame = session.execute_command(&state, &auth, args).await;
                     if tx.send(Message::Binary(frame.into())).await.is_err() {
                         return;
@@ -866,14 +895,12 @@ async fn handle_ws(
                 }
                 ParsedCommand::NeedMore => break,
                 ParsedCommand::Invalid => {
-                    if let Err(error) = tx
+                    if tx
                         .send(Message::Binary(b"-ERR Invalid RESP\r\n".to_vec().into()))
                         .await
+                        .is_err()
                     {
-                        debug!(
-                            error = ?error,
-                            "Dropping compat WebSocket error frame: receiver closed"
-                        );
+                        debug!("Dropping compat WebSocket error frame: receiver closed");
                         return;
                     }
                     buffer.clear();
@@ -881,6 +908,19 @@ async fn handle_ws(
                 }
             }
         }
+    }
+}
+
+async fn close_oversized_compat(tx: &mpsc::Sender<Message>) {
+    if tx
+        .send(Message::Close(Some(CloseFrame {
+            code: 1009,
+            reason: "message too big".into(),
+        })))
+        .await
+        .is_err()
+    {
+        debug!("Failed to send oversized compat WebSocket close frame");
     }
 }
 

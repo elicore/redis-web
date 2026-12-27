@@ -77,12 +77,12 @@ pub async fn read_stream_lines(
 
 pub fn ensure_redis_web_debug_binaries() {
     BUILD_WEBDIS_DEBUG_ONCE.call_once(|| {
-        #[allow(unused_mut)]
-        let mut features: Vec<&str> = Vec::new();
-        #[cfg(feature = "compat")]
-        features.push("compat");
-        #[cfg(feature = "grpc")]
-        features.push("grpc");
+        let features: &[&str] = &[
+            #[cfg(feature = "compat")]
+            "compat",
+            #[cfg(feature = "grpc")]
+            "grpc",
+        ];
         let mut cmd = Command::new("cargo");
         cmd.arg("build").arg("-p").arg("redis-web").arg("--bins");
         if !features.is_empty() {

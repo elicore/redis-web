@@ -55,6 +55,9 @@ Example ACL section:
 ```
 
 Rules are ordered: when any `acl` rule is present, clients that match no rule are
-denied. For a strict allowlist, disable everything first and then allow explicitly
-(`{ "disabled": ["*"] }` followed by `enabled`/auth rules). Invalid IP/CIDR values
-fail startup.
+denied. A matching rule resets the allow decision to allowed before applying its
+`disabled`/`enabled` lists, so every later allow rule needs its own
+`"disabled": ["*"]` before `enabled` commands. For a strict allowlist, disable
+everything first and then allow explicitly (`{ "disabled": ["*"] }` followed by
+rules with `"disabled": ["*"]` and `enabled`/auth). Invalid IP/CIDR values fail
+startup.

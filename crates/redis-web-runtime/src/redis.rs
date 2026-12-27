@@ -496,8 +496,7 @@ mod tests {
         });
 
         let error = create_pubsub_client(&config)
-            .err()
-            .expect("create_pubsub_client should reject unsupported TLS fields");
+            .expect_err("create_pubsub_client should reject unsupported TLS fields");
         assert!(
             error.to_string().contains("client_cert"),
             "pubsub error should explain unsupported TLS fields, got: {error}"

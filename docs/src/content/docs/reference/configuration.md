@@ -256,14 +256,14 @@ Cross-origin CSRF protection:
   include a non-empty `X-Requested-With` header. POST/PUT command requests are
   always treated as state-changing.
 - GET/HEAD requests are state-changing unless the Redis command is in the
-  read-only allowlist: `BITCOUNT`, `BITPOS`, `CLIENT`, `COMMAND`, `DBSIZE`,
+  read-only allowlist: `BITCOUNT`, `BITPOS`, `COMMAND`, `DBSIZE`,
   `DUMP`, `ECHO`, `EXISTS`, `GEODIST`, `GEOHASH`, `GEOPOS`, `GEORADIUS_RO`,
   `GEOSEARCH`, `GET`, `GETBIT`, `GETRANGE`, `HGET`, `HGETALL`, `HEXISTS`,
   `HKEYS`, `HLEN`, `HMGET`, `HRANDFIELD`, `HSCAN`, `HSTRLEN`, `HVALS`, `INFO`,
-  `KEYS`, `LASTSAVE`, `LATENCY`, `LCS`, `LINDEX`, `LLEN`, `LPOS`, `LRANGE`,
-  `MEMORY`, `MGET`, `OBJECT`, `PFCOUNT`, `PING`, `PTTL`, `PUBSUB`, `RANDOMKEY`,
+  `KEYS`, `LASTSAVE`, `LCS`, `LINDEX`, `LLEN`, `LPOS`, `LRANGE`,
+  `MGET`, `OBJECT`, `PFCOUNT`, `PING`, `PTTL`, `PUBSUB`, `RANDOMKEY`,
   `ROLE`, `SCAN`, `SCARD`, `SDIFF`, `SINTER`, `SINTERCARD`, `SISMEMBER`,
-  `SLOWLOG`, `SMEMBERS`, `SMISMEMBER`, `SRANDMEMBER`, `SSCAN`, `STRLEN`,
+  `SMEMBERS`, `SMISMEMBER`, `SRANDMEMBER`, `SSCAN`, `STRLEN`,
   `SUNION`, `TIME`, `TOUCH`, `TTL`, `TYPE`, `XINFO`, `XLEN`, `XPENDING`,
   `XRANGE`, `XREAD`, `XREVRANGE`, `ZCARD`, `ZCOUNT`, `ZDIFF`, `ZINTER`,
   `ZLEXCOUNT`, `ZMSCORE`, `ZRANDMEMBER`, `ZRANGE`, `ZRANGEBYLEX`,
@@ -379,7 +379,7 @@ allow specific commands or authenticated clients:
 ```json
 "acl": [
   { "disabled": ["*"] },
-  { "http_basic_auth": "user:password", "enabled": ["GET", "SET"] }
+  { "http_basic_auth": "user:password", "disabled": ["*"], "enabled": ["GET", "SET"] }
 ]
 ```
 

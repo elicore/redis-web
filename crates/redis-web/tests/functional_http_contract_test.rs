@@ -569,14 +569,10 @@ async fn test_expanded_read_only_allowlist_stays_accessible_cross_origin() {
         "ZINTER",
         "ZUNION",
         "OBJECT",
-        "MEMORY",
         "PUBSUB",
         "XINFO",
         "TOUCH",
         "ROLE",
-        "CLIENT",
-        "SLOWLOG",
-        "LATENCY",
     ] {
         let resp = client
             .get(format!("http://{}/{}", server.addr, command))
@@ -585,6 +581,36 @@ async fn test_expanded_read_only_allowlist_stays_accessible_cross_origin() {
             .await
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::OK, "{command}");
+    }
+}
+
+#[tokio::test]
+async fn test_commands_with_state_changing_subcommands_require_csrf_header_cross_origin() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let server = FunctionalServer::spawn(functional_config(), executor).await;
+    let client = Client::new();
+
+    for command in ["CLIENT", "LATENCY", "MEMORY", "SLOWLOG"] {
+        let denied = client
+            .get(format!("http://{}/{}", server.addr, command))
+            .header("Origin", "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            denied.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "{command} must require CSRF protection cross-origin"
+        );
+
+        let allowed = client
+            .get(format!("http://{}/{}", server.addr, command))
+            .header("Origin", "https://evil.example")
+            .header("X-Requested-With", "redis-web")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), reqwest::StatusCode::OK, "{command}");
     }
 }
 

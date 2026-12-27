@@ -39,6 +39,7 @@ runs:
       shell: bash
       run: |
         make test_integration_core CARGO_TEST_FLAGS="${{ inputs.cargo-flags }}"
+        make test_grpc CARGO_TEST_FLAGS="${{ inputs.cargo-flags }}"
         make test_compat CARGO_TEST_FLAGS="${{ inputs.cargo-flags }}"
 
     - name: Archive logs

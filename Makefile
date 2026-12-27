@@ -67,18 +67,18 @@ clean:
 # compat, gRPC, or performance harnesses.
 test:
 	cargo test $(CARGO_TEST_FLAGS) -p redis-web --lib
-	cargo test $(CARGO_TEST_FLAGS) -p redis-web --features compat --test config_test --test handler_test --test functional_interface_mapping_test --test functional_http_contract_test --test functional_ws_contract_test
+	cargo test $(CARGO_TEST_FLAGS) -p redis-web --features compat --test config_test --test handler_test --test functional_interface_mapping_test --test functional_http_contract_test --test functional_ws_contract_test --test functional_acl_transport_test
 
 test_compile:
 	cargo test $(CARGO_TEST_FLAGS) -p redis-web --tests --all-features --no-run
 
 test_unit:
 	cargo test $(CARGO_TEST_FLAGS) --workspace --lib --all-features
-	cargo test $(CARGO_TEST_FLAGS) -p redis-web-runtime --lib
+	cargo test $(CARGO_TEST_FLAGS) -p redis-web-runtime --tests
 	cargo test $(CARGO_TEST_FLAGS) -p redis-web-hiredis-compat
 
 test_functional:
-	cargo test $(CARGO_TEST_FLAGS) -p redis-web --features compat --test config_test --test handler_test --test functional_interface_mapping_test --test functional_http_contract_test --test functional_ws_contract_test
+	cargo test $(CARGO_TEST_FLAGS) -p redis-web --features compat --test config_test --test handler_test --test functional_interface_mapping_test --test functional_http_contract_test --test functional_ws_contract_test --test functional_acl_transport_test
 
 test_integration:
 	$(MAKE) test_integration_core
@@ -87,7 +87,7 @@ test_integration_core:
 	cargo test $(CARGO_TEST_FLAGS) -p redis-web --features compat --test harness_test --test integration_process_boot_test --test integration_redis_http_test --test integration_redis_pubsub_test --test integration_redis_socket_test --test websocket_raw_test
 
 test_grpc:
-	cargo test $(CARGO_TEST_FLAGS) -p redis-web --features grpc --test functional_grpc_contract_test --test integration_redis_grpc_test
+	cargo test $(CARGO_TEST_FLAGS) -p redis-web --features grpc --test functional_grpc_contract_test --test functional_command_pipeline_test --test integration_redis_grpc_test
 
 test_compat:
 	cargo test $(CARGO_TEST_FLAGS) -p redis-web --features compat --test integration_hiredis_compat_test

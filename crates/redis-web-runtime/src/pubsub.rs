@@ -164,10 +164,9 @@ fn dispatch_message(
         debug!(channel = %channel, "Dropping pub/sub message: no local subscribers");
         return false;
     };
-    if let Err(error) = entry.sender.send(payload) {
+    if entry.sender.send(payload).is_err() {
         debug!(
             channel = %channel,
-            error = ?error,
             "Dropping pub/sub message: no active local receivers"
         );
         return false;

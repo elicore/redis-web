@@ -6,7 +6,12 @@
 ^\.github/workflows/build\.yml$
 ^\.github/actions/run-rust-test-suite/action\.yml$
 ^scripts/test-ci-config\.sh$
-^Dockerfile$
+^docker/Dockerfile$
+^docs/examples/config/webdis\.json$
+^docs/examples/config/webdis\.prod\.json$
+^docs/examples/config/webdis\.legacy\.json$
+^docs/examples/config/redis-web\.bench\.yaml$
+^docs/examples/config/redis-web\.use-cases\.bench\.yaml$
 ^README\.md$
 ^CHANGELOG\.md$
 ^AGENTS\.md$

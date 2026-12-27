@@ -192,13 +192,17 @@ fn build_runtime_from_parts(
     let max_request_size = config
         .http_max_request_size
         .unwrap_or(DEFAULT_HTTP_MAX_REQUEST_SIZE);
+    #[cfg(feature = "compat")]
+    let state_compat_hiredis = compat_hiredis.clone();
+    #[cfg(not(feature = "compat"))]
+    let state_compat_hiredis = compat_hiredis;
     let app_state = Arc::new(AppState {
         default_database: config.database,
         request_parser: dependencies.request_parser,
         command_executor: dependencies.command_executor,
         acl,
         pubsub: pubsub_manager,
-        compat_hiredis: compat_hiredis.clone(),
+        compat_hiredis: state_compat_hiredis,
         cors: config.cors.clone().unwrap_or_default(),
         max_request_size,
     });

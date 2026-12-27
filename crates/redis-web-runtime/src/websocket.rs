@@ -1,13 +1,12 @@
-use crate::handler::redis_value_to_json;
-use crate::handler::AppState;
+use crate::handler::{cross_origin_request_rejected, redis_value_to_json, AppState};
 use crate::pipeline::{auth_context_from_headers, CommandPipeline, CommandPipelineError};
 use axum::{
     extract::{
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         ConnectInfo, State,
     },
-    http::HeaderMap,
-    response::Response,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
 };
 use futures::{sink::SinkExt, stream::StreamExt};
 use redis_web_core::interfaces::{AuthContext, ExecutableCommand};
@@ -21,11 +20,30 @@ fn ws_auth_context(addr: SocketAddr, headers: &HeaderMap) -> AuthContext {
     auth_context_from_headers(Some(addr.ip()), headers)
 }
 
+fn ws_csrf_rejected(state: &AppState, headers: &HeaderMap) -> bool {
+    let wildcard_cors = state
+        .cors
+        .allowed_origins
+        .iter()
+        .any(|origin| origin == "*");
+    cross_origin_request_rejected(headers, true, wildcard_cors)
+}
+
+fn cross_origin_forbidden_response() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        axum::Json(serde_json::json!({
+            "error": "Cross-origin request rejected; include the X-Requested-With header"
+        })),
+    )
+        .into_response()
+}
+
 async fn send_ws_message(tx: &mpsc::Sender<Message>, message: Message) -> bool {
     match tx.send(message).await {
         Ok(()) => true,
-        Err(error) => {
-            debug!(error = ?error, "WebSocket message dropped: receiver closed");
+        Err(_) => {
+            debug!("WebSocket message dropped: receiver closed");
             false
         }
     }
@@ -37,6 +55,9 @@ pub(crate) async fn ws_handler(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
+    if ws_csrf_rejected(&state, &headers) {
+        return cross_origin_forbidden_response();
+    }
     let auth = ws_auth_context(addr, &headers);
     ws.on_upgrade(move |socket| handle_socket(socket, state, auth))
 }
@@ -180,6 +201,9 @@ pub(crate) async fn ws_handler_raw(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
+    if ws_csrf_rejected(&state, &headers) {
+        return cross_origin_forbidden_response();
+    }
     let auth = ws_auth_context(addr, &headers);
     ws.on_upgrade(move |socket| handle_socket_raw(socket, state, auth))
 }
@@ -293,14 +317,15 @@ async fn handle_socket_raw(socket: WebSocket, state: Arc<AppState>, auth: AuthCo
 }
 
 async fn close_oversized(sender: &mut futures::stream::SplitSink<WebSocket, Message>) {
-    if let Err(error) = sender
+    if sender
         .send(Message::Close(Some(CloseFrame {
             code: 1009,
             reason: "message too big".into(),
         })))
         .await
+        .is_err()
     {
-        debug!(error = ?error, "Failed to send oversized WebSocket close frame");
+        debug!("Failed to send oversized WebSocket close frame");
     }
 }
 

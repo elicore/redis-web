@@ -62,7 +62,7 @@ fn test_config_loading() {
 
     // Verify required fields
     assert_eq!(config.redis_host, "127.0.0.1");
-    assert_eq!(config.websockets, true);
+    assert!(config.websockets);
 
     // Verify optional fields are correctly parsed as Some(value)
     assert_eq!(config.http_max_request_size, Some(1024));
@@ -97,7 +97,7 @@ fn test_default_values() {
     let config = Config::new(path).unwrap();
 
     // Verify boolean defaults are false
-    assert_eq!(config.websockets, false);
+    assert!(!config.websockets);
     assert_eq!(config.transport_mode, TransportMode::Rest);
     assert_eq!(config.runtime_worker_threads, None);
 
@@ -794,14 +794,14 @@ fn validate_against_schema(
     }
 
     if let Some(minimum) = schema.get("minimum").and_then(Value::as_i64) {
-        if value.as_i64().map_or(true, |actual| actual < minimum) {
+        if value.as_i64().is_none_or(|actual| actual < minimum) {
             return Err(format!("{path}: value must be >= {minimum}"));
         }
     }
     if let Some(min_length) = schema.get("minLength").and_then(Value::as_u64) {
         if value
             .as_str()
-            .map_or(true, |actual| actual.chars().count() < min_length as usize)
+            .is_none_or(|actual| actual.chars().count() < min_length as usize)
         {
             return Err(format!("{path}: string shorter than {min_length}"));
         }
@@ -852,6 +852,26 @@ fn validate_against_schema(
     }
 
     Ok(())
+}
+
+/// The generated default document must validate against both schemas, including
+/// nested blocks such as `grpc`, after unset optional nulls are pruned.
+#[test]
+fn test_default_document_validates_against_schemas() {
+    let root = workspace_root();
+    for schema_file in ["redis-web.schema.json", "webdis.schema.json"] {
+        let schema = load_json(&root.join(schema_file));
+        let value = Config::default_document("./redis-web.schema.json");
+        if let Err(err) = validate_against_schema(&value, &schema, &schema, "$") {
+            panic!("default document must validate against {schema_file}: {err}");
+        }
+        let grpc = value
+            .get("grpc")
+            .and_then(Value::as_object)
+            .expect("default document should contain grpc object");
+        assert!(!grpc.contains_key("max_decoding_message_size"));
+        assert!(!grpc.contains_key("max_encoding_message_size"));
+    }
 }
 
 /// Every canonical sample config must validate against `redis-web.schema.json`,

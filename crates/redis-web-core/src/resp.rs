@@ -169,9 +169,12 @@ pub fn value_to_resp(v: &Value) -> Vec<u8> {
     }
 }
 
+/// A parsed command: its arguments and the number of bytes consumed.
+pub type ParsedCommand = (Vec<Vec<u8>>, usize);
+
 /// Parses a RESP command (Array of Bulk Strings) from a byte buffer using the
 /// default bulk length limit.
-pub fn parse_command(buffer: &[u8]) -> Result<Option<(Vec<Vec<u8>>, usize)>, RespError> {
+pub fn parse_command(buffer: &[u8]) -> Result<Option<ParsedCommand>, RespError> {
     parse_command_with_limit(buffer, DEFAULT_MAX_BULK_LEN)
 }
 
@@ -183,15 +186,11 @@ pub fn parse_command(buffer: &[u8]) -> Result<Option<(Vec<Vec<u8>>, usize)>, Res
 pub fn parse_command_with_limit(
     buffer: &[u8],
     max_bulk_len: usize,
-) -> Result<Option<(Vec<Vec<u8>>, usize)>, RespError> {
+) -> Result<Option<ParsedCommand>, RespError> {
     parse_command_impl(buffer, max_bulk_len, MAX_COMMAND_ARGS, MAX_HEADER_LINE)
 }
 
-fn parse_number_line<'a>(
-    line: &'a str,
-    marker: u8,
-    max_digits: usize,
-) -> Result<&'a [u8], RespError> {
+fn parse_number_line(line: &str, marker: u8, max_digits: usize) -> Result<&[u8], RespError> {
     let bytes = line.as_bytes();
     if bytes.first() != Some(&marker) {
         return Err(RespError::InvalidFormat);
@@ -231,7 +230,7 @@ fn parse_command_impl(
     max_bulk_len: usize,
     max_args: usize,
     max_header_line: usize,
-) -> Result<Option<(Vec<Vec<u8>>, usize)>, RespError> {
+) -> Result<Option<ParsedCommand>, RespError> {
     let mut cursor = Cursor::new(buffer);
 
     let Some(line) = read_bounded_line(&mut cursor, max_header_line)? else {

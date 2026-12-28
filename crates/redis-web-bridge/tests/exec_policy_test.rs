@@ -147,15 +147,19 @@ fn env(audit: bool) -> Env {
     layout.ensure().unwrap();
     let fake = Arc::new(FakeState::default());
     let backend: Arc<dyn Backend> = Arc::new(FakeBackend { state: fake.clone() });
+    let accounts = Arc::new(Accounts::open(&layout).unwrap());
+    let audit_sink = Arc::new(Audit::open(&layout, audit));
     let state = AppState {
         dir: Arc::new(layout.clone()),
-        accounts: Arc::new(Accounts::open(&layout).unwrap()),
-        auth: Arc::new(AuthService::open(&layout, AuthOptions::default()).unwrap()),
+        accounts: accounts.clone(),
+        auth: Arc::new(
+            AuthService::open(&layout, AuthOptions::default(), accounts, audit_sink.clone()).unwrap(),
+        ),
         servers: Arc::new(ServerRegistry::open(&layout).unwrap()),
         backend,
         sessions: Arc::new(Sessions::new()),
         unlocks: Arc::new(Unlocks::new()),
-        audit: Arc::new(Audit::open(&layout, audit)),
+        audit: audit_sink,
         base_path: String::new(),
         static_dir: None,
         store_probe: None,

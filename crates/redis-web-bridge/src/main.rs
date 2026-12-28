@@ -93,6 +93,12 @@ fn run(args: Args) -> Result<(), String> {
         Some(path) => ConfigDir::at(path),
         None => ConfigDir::from_env()?,
     };
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info".into()),
+        )
+        .init();
     let state = Arc::new(AppState::open(
         dir,
         BridgeOptions {
@@ -106,13 +112,6 @@ fn run(args: Args) -> Result<(), String> {
             listen: args.listen.clone(),
         },
     )?);
-
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
-        )
-        .init();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

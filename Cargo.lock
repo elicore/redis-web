@@ -1986,13 +1986,14 @@ version = "0.1.0"
 name = "redis-web-core"
 version = "0.1.0"
 dependencies = [
- "axum 0.8.8",
  "base64",
  "config",
  "ipnet",
  "redis",
  "serde",
  "serde_json",
+ "subtle",
+ "tracing",
 ]
 
 [[package]]
@@ -2011,6 +2012,7 @@ dependencies = [
  "axum 0.8.8",
  "deadpool",
  "futures",
+ "hyper-util",
  "prost",
  "protoc-bin-vendored",
  "redis",
@@ -2023,7 +2025,10 @@ dependencies = [
  "tonic-build",
  "tonic-health",
  "tonic-reflection",
+ "tower 0.5.2",
+ "tower-http",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -2902,6 +2907,7 @@ dependencies = [
  "http-body",
  "iri-string",
  "pin-project-lite",
+ "tokio",
  "tower 0.5.2",
  "tower-layer",
  "tower-service",

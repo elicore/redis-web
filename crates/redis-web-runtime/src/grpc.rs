@@ -1,9 +1,12 @@
+#![allow(clippy::result_large_err)]
+
 use crate::handler::AppState;
+use crate::pipeline::{CommandPipeline, CommandPipelineError};
 use futures::Stream;
 use redis::Value as RedisValue;
 use redis_web_core::config::{Config, DEFAULT_HTTP_MAX_REQUEST_SIZE};
 use redis_web_core::interfaces::{AuthContext, CommandExecutionError, ExecutableCommand};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -13,7 +16,7 @@ use tokio_stream::wrappers::TcpListenerStream;
 use tokio_stream::StreamExt;
 use tonic::metadata::MetadataMap;
 use tonic::{Request, Response, Status};
-use tracing::{error, info};
+use tracing::{debug, error, info};
 
 pub mod proto {
     tonic::include_proto!("redis_web.v1");
@@ -42,13 +45,10 @@ impl proto::redis_gateway_server::RedisGateway for RedisGatewayService {
         let auth = auth_context(&request);
         let command = command_from_proto(self.state.default_database, request.into_inner())?;
 
-        authorize(&self.state, &auth, command.command_name.as_str())?;
-        let value = self
-            .state
-            .command_executor
-            .execute(&command)
+        let value = CommandPipeline::from_state(&self.state)
+            .execute(&auth, &command)
             .await
-            .map_err(command_error_to_status)?;
+            .map_err(pipeline_error_to_status)?;
 
         Ok(Response::new(proto::CommandReply {
             value: Some(redis_value_to_proto(value)?),
@@ -72,7 +72,12 @@ impl proto::redis_gateway_server::RedisGateway for RedisGatewayService {
                 let item = match item {
                     Ok(item) => item,
                     Err(status) => {
-                        let _ = tx.send(Err(status)).await;
+                        if let Err(error) = tx.send(Err(map_decode_limit_status(status))).await {
+                            debug!(
+                                error = ?error,
+                                "Dropping gRPC stream error: response receiver closed"
+                            );
+                        }
                         break;
                     }
                 };
@@ -82,44 +87,32 @@ impl proto::redis_gateway_server::RedisGateway for RedisGatewayService {
                     Some(command_request) => {
                         match command_from_proto(default_database, command_request) {
                             Ok(command) => {
-                                if let Err(status) =
-                                    authorize(&state, &auth, command.command_name.as_str())
+                                match CommandPipeline::from_state(&state)
+                                    .execute(&auth, &command)
+                                    .await
                                 {
-                                    proto::StreamCommandReply {
-                                        correlation_id,
-                                        result: Some(proto::stream_command_reply::Result::Error(
-                                            status_to_stream_error(&status),
-                                        )),
-                                    }
-                                } else {
-                                    match state.command_executor.execute(&command).await {
-                                        Ok(value) => match redis_value_to_proto(value) {
-                                            Ok(value) => proto::StreamCommandReply {
-                                                correlation_id,
-                                                result: Some(
-                                                    proto::stream_command_reply::Result::Value(
-                                                        value,
-                                                    ),
-                                                ),
-                                            },
-                                            Err(status) => proto::StreamCommandReply {
-                                                correlation_id,
-                                                result: Some(
-                                                    proto::stream_command_reply::Result::Error(
-                                                        status_to_stream_error(&status),
-                                                    ),
-                                                ),
-                                            },
+                                    Ok(value) => match redis_value_to_proto(value) {
+                                        Ok(value) => proto::StreamCommandReply {
+                                            correlation_id,
+                                            result: Some(
+                                                proto::stream_command_reply::Result::Value(value),
+                                            ),
                                         },
-                                        Err(error) => proto::StreamCommandReply {
+                                        Err(status) => proto::StreamCommandReply {
                                             correlation_id,
                                             result: Some(
                                                 proto::stream_command_reply::Result::Error(
-                                                    command_error_to_stream_error(error),
+                                                    status_to_stream_error(&status),
                                                 ),
                                             ),
                                         },
-                                    }
+                                    },
+                                    Err(pipeline_error) => proto::StreamCommandReply {
+                                        correlation_id,
+                                        result: Some(proto::stream_command_reply::Result::Error(
+                                            pipeline_error_to_stream_error(pipeline_error),
+                                        )),
+                                    },
                                 }
                             }
                             Err(status) => proto::StreamCommandReply {
@@ -163,10 +156,24 @@ impl proto::redis_gateway_server::RedisGateway for RedisGatewayService {
             return Err(Status::invalid_argument("channel must not be empty"));
         }
 
-        authorize(&self.state, &auth, "SUBSCRIBE")?;
+        CommandPipeline::from_state(&self.state)
+            .authorize_command_name(&auth, "SUBSCRIBE")
+            .map_err(pipeline_error_to_status)?;
 
         let channel = inner.channel;
-        let mut rx = self.state.pubsub.subscribe(channel.clone()).await;
+        let mut rx =
+            self.state
+                .pubsub
+                .subscribe(channel.clone())
+                .await
+                .map_err(|error| match error {
+                    crate::pubsub::SubscribeError::ChannelLimitReached { .. } => {
+                        Status::resource_exhausted(error.to_string())
+                    }
+                    crate::pubsub::SubscribeError::Unavailable => {
+                        Status::unavailable(error.to_string())
+                    }
+                })?;
 
         let stream = async_stream::stream! {
             loop {
@@ -218,7 +225,7 @@ pub async fn serve_with_listener(
         gateway = gateway.max_encoding_message_size(limit);
     }
 
-    let mut builder = tonic::transport::Server::builder();
+    let mut builder = tonic::transport::Server::builder().layer(GrpcDecodeLimitStatusLayer);
 
     let local_addr = listener.local_addr()?;
     info!("Binding gRPC listener to {}", local_addr);
@@ -272,20 +279,78 @@ pub async fn serve_with_listener(
     Ok(())
 }
 
-fn authorize(state: &AppState, auth: &AuthContext, command: &str) -> Result<(), Status> {
-    if state.acl.check_auth(auth, command) {
-        Ok(())
+fn map_decode_limit_status(status: Status) -> Status {
+    if status.code() == tonic::Code::OutOfRange {
+        Status::resource_exhausted(status.message().to_string())
     } else {
-        Err(Status::permission_denied("Forbidden"))
+        status
+    }
+}
+
+/// Maps tonic's oversized inbound message error (OutOfRange) to the gRPC
+/// `RESOURCE_EXHAUSTED` status required for configured message limits.
+///
+/// Tonic reports unary decode limit failures directly as a trailers-only
+/// response before the handler runs, so this layer rewrites that status code.
+/// Streaming decode failures are mapped where the response stream observes the
+/// decode error in `execute_stream`.
+#[derive(Clone)]
+struct GrpcDecodeLimitStatusLayer;
+
+impl<S> tower::Layer<S> for GrpcDecodeLimitStatusLayer {
+    type Service = GrpcDecodeLimitStatusService<S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        GrpcDecodeLimitStatusService { inner }
+    }
+}
+
+#[derive(Clone)]
+struct GrpcDecodeLimitStatusService<S> {
+    inner: S,
+}
+
+impl<S, Body, RespBody> tower::Service<axum::http::Request<Body>>
+    for GrpcDecodeLimitStatusService<S>
+where
+    S: tower::Service<axum::http::Request<Body>, Response = axum::http::Response<RespBody>>,
+    S::Future: Send + 'static,
+{
+    type Response = axum::http::Response<RespBody>;
+    type Error = S::Error;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: axum::http::Request<Body>) -> Self::Future {
+        let future = self.inner.call(request);
+        Box::pin(async move {
+            let mut response = future.await?;
+            let is_decode_limit = response
+                .headers()
+                .get("grpc-status")
+                .and_then(|value| value.to_str().ok())
+                == Some("11");
+            if is_decode_limit {
+                response
+                    .headers_mut()
+                    .insert("grpc-status", axum::http::HeaderValue::from_static("8"));
+            }
+            Ok(response)
+        })
     }
 }
 
 fn auth_context<T>(request: &Request<T>) -> AuthContext {
     AuthContext {
-        client_ip: request
-            .remote_addr()
-            .map(|addr| addr.ip())
-            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        client_ip: request.remote_addr().map(|addr| addr.ip()),
         authorization: authorization_header(request.metadata()),
     }
 }
@@ -304,17 +369,15 @@ fn command_from_proto(
     if request.command.is_empty() {
         return Err(Status::invalid_argument("command must not be empty"));
     }
-    if request.database.unwrap_or(default_database as u32) > u8::MAX as u32 {
+    let target_database = request.database.unwrap_or(default_database as u32);
+    if target_database > u8::MAX as u32 {
         return Err(Status::invalid_argument(
             "database must be between 0 and 255",
         ));
     }
 
-    Ok(ExecutableCommand {
-        target_database: request.database.unwrap_or(default_database as u32) as u8,
-        command_name: request.command,
-        args: request.args,
-    })
+    ExecutableCommand::from_name_and_args(target_database as u8, request.command, request.args)
+        .map_err(|_| Status::invalid_argument("command must not be empty"))
 }
 
 pub fn redis_value_to_proto(value: RedisValue) -> Result<proto::RedisValue, Status> {
@@ -350,6 +413,23 @@ fn command_error_to_status(error: CommandExecutionError) -> Status {
     match error {
         CommandExecutionError::ServiceUnavailable(message) => Status::unavailable(message),
         CommandExecutionError::ExecutionFailed(message) => Status::internal(message),
+    }
+}
+
+fn pipeline_error_to_status(error: CommandPipelineError) -> Status {
+    match error {
+        CommandPipelineError::Forbidden => Status::permission_denied("Forbidden"),
+        CommandPipelineError::Execution(error) => command_error_to_status(error),
+    }
+}
+
+fn pipeline_error_to_stream_error(error: CommandPipelineError) -> proto::CommandError {
+    match error {
+        CommandPipelineError::Forbidden => proto::CommandError {
+            kind: 0,
+            message: "Forbidden".to_string(),
+        },
+        CommandPipelineError::Execution(error) => command_error_to_stream_error(error),
     }
 }
 
@@ -399,5 +479,27 @@ mod tests {
         let error = redis_value_to_proto(RedisValue::Boolean(true))
             .expect_err("RESP3 boolean should be unsupported in v1");
         assert_eq!(error.code(), tonic::Code::Internal);
+    }
+
+    #[test]
+    fn missing_remote_addr_does_not_match_localhost_allow_rule() {
+        use redis_web_core::acl::Acl;
+        use redis_web_core::config::AclConfig;
+
+        let acl = Acl::new(Some(vec![AclConfig {
+            ip: Some("127.0.0.1".to_string()),
+            http_basic_auth: None,
+            enabled: Some(vec!["*".to_string()]),
+            disabled: None,
+        }]))
+        .unwrap();
+
+        let request = Request::new(());
+        let auth = auth_context(&request);
+        assert_eq!(auth.client_ip, None);
+        assert!(
+            !acl.check_auth(&auth, "GET"),
+            "unknown peer address must not match a 127.0.0.1 rule"
+        );
     }
 }

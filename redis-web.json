@@ -7,7 +7,12 @@
   "http_threads": 4,
   "pool_size_per_thread": 10,
   "websockets": true,
-  "http_max_request_size": 134217728,
+  "http_max_request_size": 16777216,
+  "http_request_timeout_sec": 30,
+  "http_header_read_timeout_sec": 10,
+  "cors": {
+    "allowed_origins": []
+  },
   "verbosity": 4,
   "acl": [
     {

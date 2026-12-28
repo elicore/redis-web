@@ -3,11 +3,15 @@ mod support;
 use base64::{engine::general_purpose, Engine as _};
 use reqwest::Client;
 use support::process_harness::{
-    parse_jsonp_body, raw_http_get, redis_connect_local_db, redis_get_string, TestServer,
+    parse_jsonp_body, raw_http_get, redis_connect_local_db, redis_get_string, skip_if_no_redis,
+    TestServer,
 };
 
 #[tokio::test]
 async fn test_database_prefix_separate_values_per_db() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = TestServer::new().await;
     let client = Client::new();
     let key = format!("db_prefix_key_{}", server.port);
@@ -64,6 +68,9 @@ async fn test_database_prefix_separate_values_per_db() {
 
 #[tokio::test]
 async fn test_percent_decoding_slash_in_key_roundtrip() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = TestServer::new().await;
     let key = format!("percent_slash_key_{}/b", server.port);
 
@@ -89,6 +96,9 @@ async fn test_percent_decoding_slash_in_key_roundtrip() {
 
 #[tokio::test]
 async fn test_jsonp_and_raw_parity() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = TestServer::new().await;
     let client = Client::new();
 
@@ -125,6 +135,9 @@ async fn test_jsonp_and_raw_parity() {
 
 #[tokio::test]
 async fn test_extension_content_types_and_override() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = TestServer::new().await;
     let client = Client::new();
 
@@ -157,6 +170,9 @@ async fn test_extension_content_types_and_override() {
 
 #[tokio::test]
 async fn test_binary_content_type_png_roundtrip() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = TestServer::new().await;
     let client = Client::new();
 
@@ -184,6 +200,9 @@ async fn test_binary_content_type_png_roundtrip() {
 
 #[tokio::test]
 async fn test_etag_support() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = TestServer::new().await;
     let client = Client::new();
 
@@ -226,6 +245,9 @@ async fn test_etag_support() {
 
 #[tokio::test]
 async fn test_info_command_returns_structured_json() {
+    if skip_if_no_redis().await {
+        return;
+    }
     let server = TestServer::new().await;
     let client = Client::new();
 

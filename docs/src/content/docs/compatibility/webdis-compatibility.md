@@ -139,8 +139,10 @@ Operational limits:
 - `max_pipeline_commands` rejects oversized pipelined command payloads in a single request.
 - `max_sessions` limits concurrent sessions.
 - `session_ttl_sec` controls idle timeout cleanup of sessions.
+- `max_session_creates_per_minute` rate-limits session creation per client IP; excess attempts return `429`.
 - ACL checks reuse the server auth pipeline; forbidden commands are returned as
-  `-ERR forbidden` frames with HTTP `200`.
+  `-ERR forbidden` frames with HTTP `200`. Session create/delete require the `SESSION`
+  action, and stream/websocket endpoints require `SUBSCRIBE`.
 
 ## Track 3: ABI bridge and external compatibility
 
@@ -170,7 +172,7 @@ Suggested focused commands:
 ```bash
 cargo test -p redis-web --test config_test
 cargo test -p redis-web --test integration_process_boot_test
-cargo test -p redis-web --test integration_hiredis_compat_test
+cargo test -p redis-web --features compat --test integration_hiredis_compat_test
 make compat_redispy_bootstrap
 make compat_redispy_audit
 make compat_ssl_audit
@@ -184,7 +186,7 @@ If these commands are not green, compatibility docs must not be treated as final
 ```bash
 cargo test -p redis-web --test config_test
 cargo test -p redis-web --test integration_process_boot_test
-cargo test -p redis-web --test integration_hiredis_compat_test
+cargo test -p redis-web --features compat --test integration_hiredis_compat_test
 make compat_redispy_bootstrap
 make compat_redispy_audit
 make compat_ssl_audit

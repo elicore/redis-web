@@ -29,11 +29,11 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Filter paths
         id: filter
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         with:
           filters: |
             docs:
@@ -42,6 +42,22 @@ jobs:
               - '**'
               - '!docs/**'
 
+  pinning-guard:
+    name: dependency pinning guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Ensure workflows, actions, and Dockerfile are pinned to SHAs/digests
+        run: ./scripts/check-pinned-deps.sh
+
+      - name: Self-test dependency pinning guard
+        run: ./scripts/test-check-pinned-deps.sh
+
+      - name: Validate workflow YAML and prek hook triggers
+        run: ./scripts/test-ci-config.sh
+
   pr-sanity-build:
     name: pr sanity build
     runs-on: ubuntu-latest
@@ -49,23 +65,18 @@ jobs:
     if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.code == 'true' }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Install build dependencies
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev ca-certificates
-
-      - name: Set up Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Set up CI environment
+        uses: ./.github/actions/setup-rust-ci
         with:
-          toolchain: stable
-          cache: true
+          install-redis: 'false'
 
       - name: Sanity build
-        run: cargo build --workspace
+        run: make build CARGO_FLAGS="--workspace"
+
+      - name: Check default surface and all features
+        run: make check_default_surface
 
   pr-rust-tests:
     name: pr rust tests
@@ -74,7 +85,7 @@ jobs:
     if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.code == 'true' }}
     services:
       redis:
-        image: redis:8.2-alpine
+        image: redis:8.2-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
         ports:
           - 6379:6379
         options: >-
@@ -84,45 +95,19 @@ jobs:
           --health-retries 5
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: false
 
-      - name: Install build dependencies
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev ca-certificates redis-tools
-
-      - name: Set up Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          toolchain: stable
-          cache: true
-
-      - name: Wait for Redis
-        run: |
-          set -euo pipefail
-          for _ in {1..40}; do
-            if redis-cli -h 127.0.0.1 -p 6379 ping >/dev/null 2>&1; then
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "redis service not reachable on 127.0.0.1:6379" >&2
-          exit 1
+      - name: Set up CI environment
+        uses: ./.github/actions/setup-rust-ci
 
       - name: Run Rust tests
         run: |
-          cargo test --workspace --lib
-          cargo test -p redis-web \
-            --test config_test \
-            --test handler_test \
-            --test functional_interface_mapping_test \
-            --test functional_http_contract_test \
-            --test functional_ws_contract_test \
-            --test integration_hiredis_compat_test
+          make test_unit
+          make test_functional
+          make test_grpc
+          make test_compat
 
   ci-linux:
     name: linux (${{ matrix.os_name }}, ${{ matrix.arch }})
@@ -141,7 +126,7 @@ jobs:
             arch: aarch64
     services:
       redis:
-        image: redis:8.2-alpine
+        image: redis:8.2-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
         ports:
           - 6379:6379
         options: >-
@@ -151,79 +136,20 @@ jobs:
           --health-retries 5
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: false
 
-      - name: Install build dependencies
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev ca-certificates redis-tools
-
-      - name: Set up Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Set up CI environment
+        uses: ./.github/actions/setup-rust-ci
         with:
-          toolchain: stable
-          components: clippy, rustfmt
-          cache: true
+          install-tools: 'true'
 
-      - name: Show toolchain versions
-        run: |
-          rustc --version
-          cargo --version
-
-      - name: Wait for Redis
-        run: |
-          set -euo pipefail
-          for _ in {1..40}; do
-            if redis-cli -h 127.0.0.1 -p 6379 ping >/dev/null 2>&1; then
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "redis service not reachable on 127.0.0.1:6379" >&2
-          exit 1
-
-      - name: Build
-        run: cargo build --release --workspace
-
-      - name: Compile test binaries (regression guard)
-        run: cargo test --release -p redis-web --tests --no-run
-
-      - name: Run unit tests
-        run: cargo test --release --workspace --lib
-
-      - name: Run functional tests
-        run: |
-          cargo test --release -p redis-web \
-            --test config_test \
-            --test handler_test \
-            --test functional_interface_mapping_test \
-            --test functional_http_contract_test \
-            --test functional_ws_contract_test
-
-      - name: Run integration tests
-        if: ${{ github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.run_integration == 'true') }}
-        run: |
-          cargo test --release -p redis-web \
-            --test integration_process_boot_test \
-            --test integration_redis_http_test \
-            --test integration_redis_pubsub_test \
-            --test integration_redis_socket_test \
-            --test websocket_raw_test \
-            --test integration_hiredis_compat_test
-
-      - name: Archive logs
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Run Rust test suite
+        uses: ./.github/actions/run-rust-test-suite
         with:
-          name: redis-web-${{ matrix.os_name }}-${{ matrix.arch }}.log
-          path: |
-            redis-web.log
-            webdis.log
-          if-no-files-found: ignore
+          run-integration: ${{ github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.run_integration == 'true') }}
+          archive-artifact: redis-web-${{ matrix.os_name }}-${{ matrix.arch }}.log
 
   ci-macos:
     name: macos (${{ matrix.os_name }}, ${{ matrix.arch }})
@@ -242,80 +168,20 @@ jobs:
             arch: arm64
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: false
 
-      - name: Set up Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Set up CI environment
+        uses: ./.github/actions/setup-rust-ci
         with:
-          toolchain: stable
-          components: clippy, rustfmt
-          cache: true
+          install-tools: 'true'
 
-      - name: Install dependencies
-        run: |
-          set -euo pipefail
-          brew install redis openssl@3 pkg-config || true
-          echo "OPENSSL_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
-          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
-
-      - name: Start Redis
-        run: |
-          set -euo pipefail
-          brew services start redis || true
-          for _ in {1..20}; do
-            if redis-cli ping >/dev/null 2>&1; then
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "redis failed to start" >&2
-          exit 1
-
-      - name: Show toolchain versions
-        run: |
-          rustc --version
-          cargo --version
-
-      - name: Build
-        run: cargo build --release --workspace
-
-      - name: Compile test binaries (regression guard)
-        run: cargo test --release -p redis-web --tests --no-run
-
-      - name: Run unit tests
-        run: cargo test --release --workspace --lib
-
-      - name: Run functional tests
-        run: |
-          cargo test --release -p redis-web \
-            --test config_test \
-            --test handler_test \
-            --test functional_interface_mapping_test \
-            --test functional_http_contract_test \
-            --test functional_ws_contract_test
-
-      - name: Run integration tests
-        if: ${{ github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.run_integration == 'true') }}
-        run: |
-          cargo test --release -p redis-web \
-            --test integration_process_boot_test \
-            --test integration_redis_http_test \
-            --test integration_redis_pubsub_test \
-            --test integration_redis_socket_test \
-            --test websocket_raw_test \
-            --test integration_hiredis_compat_test
-
-      - name: Archive logs
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Run Rust test suite
+        uses: ./.github/actions/run-rust-test-suite
         with:
-          name: redis-web-${{ matrix.os_name }}-${{ matrix.arch }}.log
-          path: |
-            redis-web.log
-            webdis.log
-          if-no-files-found: ignore
+          run-integration: ${{ github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.run_integration == 'true') }}
+          archive-artifact: redis-web-${{ matrix.os_name }}-${{ matrix.arch }}.log
 
   docs:
     name: docs build + links
@@ -324,13 +190,13 @@ jobs:
     if: ${{ needs.changes.outputs.docs == 'true' && github.event_name != 'pull_request' }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
       - name: Cache docs dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: docs-cache
         with:
           path: |
@@ -364,7 +230,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Ensure legacy name only appears in allowlisted paths
         run: ./scripts/check-webdis-references.sh

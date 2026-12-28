@@ -1,10 +1,8 @@
-use axum::{
-    body::Body,
-    http::header,
-    http::StatusCode,
-    response::{IntoResponse, Json, Response},
-};
-use serde_json::{json, Value};
+//! Transport-neutral output-format helpers shared by HTTP-facing layers.
+//!
+//! Response construction lives in `redis-web-runtime`; this module only keeps
+//! parsing/validation rules and format selection.
+
 use std::collections::HashMap;
 
 /// Returns the JSONP callback function name for this request, if any.
@@ -13,8 +11,8 @@ use std::collections::HashMap;
 /// - `jsonp` (preferred)
 /// - `callback` (fallback)
 ///
-/// Per the original Webdis semantics, this performs **minimal validation**:
-/// any non-empty string is accepted and is passed through unchanged.
+/// Callers must validate the result with [`is_valid_jsonp_callback`] before
+/// reflecting it into a response; invalid callbacks are rejected with 400.
 pub fn select_jsonp_callback(params: &HashMap<String, String>) -> Option<&str> {
     params
         .get("jsonp")
@@ -26,29 +24,48 @@ pub fn select_jsonp_callback(params: &HashMap<String, String>) -> Option<&str> {
         })
 }
 
-/// Formats a JSON value as either plain JSON or JSONP.
-///
-/// When `jsonp_callback` is set, the payload is wrapped as:
-/// `<callback>(<json>)`, and the response `Content-Type` is set to
-/// `application/javascript; charset=utf-8`.
-pub fn json_value_response(
-    status: StatusCode,
-    payload: Value,
-    jsonp_callback: Option<&str>,
-) -> Response {
-    if let Some(cb) = jsonp_callback {
-        let body = format!("{}({})", cb, payload.to_string());
-        Response::builder()
-            .status(status)
-            .header(
-                header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )
-            .body(Body::from(body))
-            .unwrap()
-    } else {
-        (status, Json(payload)).into_response()
+/// Validates a JSONP callback against JavaScript identifier/member syntax:
+/// `[A-Za-z_$][A-Za-z0-9_$.]*`.
+pub fn is_valid_jsonp_callback(callback: &str) -> bool {
+    let mut chars = callback.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_' || first == '$') {
+        return false;
     }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '.')
+}
+
+/// Safe MIME allowlist for `?type=` response content-type overrides.
+const ALLOWED_CONTENT_TYPE_OVERRIDES: &[&str] = &[
+    "application/json",
+    "application/octet-stream",
+    "application/pdf",
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "text/csv",
+    "text/plain",
+];
+
+/// Validates a `?type=` override: it must be a valid HTTP header value and its
+/// media type must be in the safe allowlist (no HTML/XML/JavaScript active content).
+pub fn is_valid_content_type_override(value: &str) -> bool {
+    if value
+        .bytes()
+        .any(|byte| !(byte == b'\t' || (0x20..=0x7e).contains(&byte)))
+    {
+        return false;
+    }
+    let media_type = value
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    ALLOWED_CONTENT_TYPE_OVERRIDES.contains(&media_type.as_str())
 }
 
 /// Maps a request suffix (like `.json` or `.png`) to a `Content-Type` header value.
@@ -103,62 +120,6 @@ impl OutputFormat {
             _ => None,
         }
     }
-
-    /// Formats a Redis response value using the selected output format.
-    ///
-    /// `jsonp_callback` is only applied to JSON output; callers should pass `None` for
-    /// non-JSON formats to preserve parity with the original Webdis behavior.
-    pub fn format_response(
-        &self,
-        command: &str,
-        value: Value,
-        jsonp_callback: Option<&str>,
-    ) -> Response {
-        match self {
-            OutputFormat::Json => {
-                let response = json!({
-                    command: value
-                });
-                json_value_response(StatusCode::OK, response, jsonp_callback)
-            }
-            OutputFormat::Raw => {
-                // Legacy raw formatter (text/plain).
-                //
-                // Note: the HTTP handler's `.raw` path returns RESP bytes directly. This formatter
-                // is kept for parity with previous code and for any future callers that want a
-                // plain-text representation of the JSON value.
-                let body = match value {
-                    Value::String(s) => s,
-                    Value::Number(n) => n.to_string(),
-                    Value::Bool(b) => b.to_string(),
-                    Value::Null => "".to_string(),
-                    Value::Array(arr) => {
-                        let strings: Vec<String> = arr
-                            .iter()
-                            .map(|v| match v {
-                                Value::String(s) => s.clone(),
-                                Value::Number(n) => n.to_string(),
-                                Value::Bool(b) => b.to_string(),
-                                _ => "".to_string(),
-                            })
-                            .collect();
-                        strings.join("\n")
-                    }
-                    _ => value.to_string(),
-                };
-                Response::builder()
-                    .header(header::CONTENT_TYPE, "text/plain")
-                    .body(Body::from(body))
-                    .unwrap()
-            }
-            // `Text` responses are built from the raw Redis reply bytes in the handler.
-            OutputFormat::Text => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "invalid output format for JSON formatter"})),
-            )
-                .into_response(),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -179,6 +140,54 @@ mod tests {
         params.insert("jsonp".to_string(), "".to_string());
         params.insert("callback".to_string(), "".to_string());
         assert_eq!(select_jsonp_callback(&params), None);
+    }
+
+    #[test]
+    fn jsonp_callback_validation_accepts_js_identifiers() {
+        for valid in [
+            "cb",
+            "myFn",
+            "_underscore",
+            "$jquery",
+            "ns.handler",
+            "a.b_$1",
+        ] {
+            assert!(is_valid_jsonp_callback(valid), "{valid} should be valid");
+        }
+        for invalid in [
+            "",
+            "alert(1)",
+            "1cb",
+            "foo;bar",
+            "foo bar",
+            "foo<script>",
+            "foo-bar",
+            "foo\nbar",
+        ] {
+            assert!(
+                !is_valid_jsonp_callback(invalid),
+                "{invalid:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn content_type_override_validation_uses_allowlist() {
+        assert!(is_valid_content_type_override("application/pdf"));
+        assert!(is_valid_content_type_override("text/plain; charset=utf-8"));
+        for invalid in [
+            "text/html",
+            "application/xhtml+xml",
+            "image/svg+xml",
+            "application/javascript",
+            "application/pdf\r\nX-Injected: 1",
+            "",
+        ] {
+            assert!(
+                !is_valid_content_type_override(invalid),
+                "{invalid:?} should be rejected"
+            );
+        }
     }
 
     #[test]

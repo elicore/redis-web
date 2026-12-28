@@ -77,13 +77,18 @@ pub async fn read_stream_lines(
 
 pub fn ensure_redis_web_debug_binaries() {
     BUILD_WEBDIS_DEBUG_ONCE.call_once(|| {
-        let status = Command::new("cargo")
-            .arg("build")
-            .arg("-p")
-            .arg("redis-web")
-            .arg("--bins")
-            .status()
-            .expect("Failed to build project");
+        let features: &[&str] = &[
+            #[cfg(feature = "compat")]
+            "compat",
+            #[cfg(feature = "grpc")]
+            "grpc",
+        ];
+        let mut cmd = Command::new("cargo");
+        cmd.arg("build").arg("-p").arg("redis-web").arg("--bins");
+        if !features.is_empty() {
+            cmd.arg("--features").arg(features.join(","));
+        }
+        let status = cmd.status().expect("Failed to build project");
         assert!(status.success());
     });
 }
@@ -120,22 +125,106 @@ pub fn redis_web_grpc_binary_path() -> PathBuf {
     resolve_binary_path("redis-web-grpc")
 }
 
+pub const DEFAULT_REDIS_TEST_HOST: &str = "127.0.0.1";
+pub const DEFAULT_REDIS_TEST_PORT: u16 = 6379;
+
+pub fn redis_test_host() -> String {
+    std::env::var("REDIS_TEST_HOST")
+        .or_else(|_| std::env::var("REDIS_HOST"))
+        .unwrap_or_else(|_| DEFAULT_REDIS_TEST_HOST.to_string())
+}
+
+pub fn redis_test_port() -> u16 {
+    for key in ["REDIS_TEST_PORT", "REDIS_PORT"] {
+        if let Some(port) = std::env::var(key)
+            .ok()
+            .and_then(|value| value.parse::<u16>().ok())
+            .filter(|port| *port != 0)
+        {
+            return port;
+        }
+    }
+    DEFAULT_REDIS_TEST_PORT
+}
+
+fn redis_test_url(database: u8) -> String {
+    format!(
+        "redis://{}:{}/{database}",
+        redis_test_host(),
+        redis_test_port()
+    )
+}
+
+pub async fn redis_test_available() -> bool {
+    let host = redis_test_host();
+    let port = redis_test_port();
+    matches!(
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            TcpStream::connect((host.as_str(), port)),
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
+
+pub async fn skip_if_no_redis() -> bool {
+    if redis_test_available().await {
+        return false;
+    }
+    eprintln!(
+        "skipping test: Redis is not reachable at {}:{} (set REDIS_TEST_HOST/REDIS_TEST_PORT or start Redis)",
+        redis_test_host(),
+        redis_test_port()
+    );
+    true
+}
+
 pub async fn redis_connect_local() -> MultiplexedConnection {
-    let client =
-        redis::Client::open("redis://127.0.0.1:6379/").expect("failed to create Redis client");
+    let url = redis_test_url(0);
+    let client = redis::Client::open(url.as_str()).expect("failed to create Redis client");
     client
         .get_multiplexed_async_connection()
         .await
-        .expect("failed to connect to Redis at 127.0.0.1:6379")
+        .unwrap_or_else(|error| panic!("failed to connect to Redis at {url}: {error}"))
 }
 
 pub async fn redis_connect_local_db(database: u8) -> MultiplexedConnection {
-    let client = redis::Client::open(format!("redis://127.0.0.1:6379/{database}"))
-        .expect("failed to create Redis client");
+    let url = redis_test_url(database);
+    let client = redis::Client::open(url.as_str()).expect("failed to create Redis client");
     client
         .get_multiplexed_async_connection()
         .await
-        .expect("failed to connect to Redis")
+        .unwrap_or_else(|error| panic!("failed to connect to Redis at {url}: {error}"))
+}
+
+pub async fn wait_for_redis_subscriber(channel: &str, timeout: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut conn = redis_connect_local().await;
+    loop {
+        let subscribers = redis::cmd("PUBSUB")
+            .arg("NUMSUB")
+            .arg(channel)
+            .query_async::<redis::Value>(&mut conn)
+            .await
+            .ok()
+            .and_then(|value| match value {
+                redis::Value::Array(items) => items.get(1).and_then(|item| match item {
+                    redis::Value::Int(count) => Some(*count),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .unwrap_or(0);
+
+        if subscribers > 0 {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
 }
 
 pub async fn redis_get_string(key: &str) -> Option<String> {
@@ -196,7 +285,7 @@ pub async fn raw_http_get(port: u16, request_target: &str) -> (u16, String) {
     (status, body)
 }
 
-fn pick_unused_local_port() -> u16 {
+pub fn pick_unused_local_port() -> u16 {
     let listener =
         std::net::TcpListener::bind("127.0.0.1:0").expect("Failed to bind to random port");
     listener.local_addr().unwrap().port()
@@ -226,8 +315,8 @@ impl TestServer {
             .expect("Failed to create temp config file");
 
         let config_content = serde_json::json!({
-            "redis_host": "127.0.0.1",
-            "redis_port": 6379,
+            "redis_host": redis_test_host(),
+            "redis_port": redis_test_port(),
             "http_host": "127.0.0.1",
             "http_port": 0,
             "database": 0,
@@ -326,8 +415,8 @@ impl GrpcTestServer {
             .expect("Failed to create temp config file");
 
         let config_content = serde_json::json!({
-            "redis_host": "127.0.0.1",
-            "redis_port": 6379,
+            "redis_host": redis_test_host(),
+            "redis_port": redis_test_port(),
             "transport_mode": "grpc",
             "grpc": {
                 "host": "127.0.0.1",
@@ -435,7 +524,7 @@ const REDIS_TEST_SOCKET_PERMS: &str = "777";
 
 #[cfg(unix)]
 impl RedisUnixSocketServer {
-    pub async fn start() -> Self {
+    pub async fn start() -> Option<Self> {
         let tempdir = tempfile::tempdir().expect("failed to create temp dir for unix socket");
         let socket_path = tempdir.path().join("redis.sock");
 
@@ -458,11 +547,11 @@ impl RedisUnixSocketServer {
 
             wait_for_unix_socket(&socket_path).await;
 
-            return Self {
+            return Some(Self {
                 socket_path,
                 _tempdir: tempdir,
                 kind: RedisUnixSocketServerKind::Native(child),
-            };
+            });
         }
 
         if command_is_available("docker", &["version"]) {
@@ -496,14 +585,15 @@ impl RedisUnixSocketServer {
             let container_id = String::from_utf8_lossy(&output.stdout).trim().to_string();
             wait_for_unix_socket(&socket_path).await;
 
-            return Self {
+            return Some(Self {
                 socket_path,
                 _tempdir: tempdir,
                 kind: RedisUnixSocketServerKind::Docker { container_id },
-            };
+            });
         }
 
-        panic!("need either redis-server or docker available to run unix socket integration tests");
+        eprintln!("skipping unix socket Redis test: need redis-server on PATH or docker available");
+        None
     }
 
     pub fn socket_path(&self) -> &Path {

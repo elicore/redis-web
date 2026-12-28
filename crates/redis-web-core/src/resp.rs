@@ -6,6 +6,11 @@
 use redis::Value;
 use std::io::{BufRead, Cursor, Read};
 
+/// Maximum number of arguments accepted in a single RESP command.
+const MAX_ARRAY_LEN: usize = 1024;
+/// Maximum accepted length of a single RESP bulk string.
+const MAX_BULK_LEN: usize = 128 * 1024 * 1024;
+
 /// Errors that can occur during RESP parsing.
 #[derive(Debug)]
 pub enum RespError {
@@ -50,7 +55,9 @@ pub fn value_to_resp(v: &Value) -> Vec<u8> {
 /// is the number of bytes read from the buffer.
 ///
 /// Returns `Ok(None)` if more data is needed to complete the command.
-pub fn parse_command(buffer: &[u8]) -> Result<Option<(Vec<Vec<u8>>, usize)>, RespError> {
+pub type ParsedCommandResult = Result<Option<(Vec<Vec<u8>>, usize)>, RespError>;
+
+pub fn parse_command(buffer: &[u8]) -> ParsedCommandResult {
     let mut cursor = Cursor::new(buffer);
     let mut line = String::new();
 
@@ -69,7 +76,11 @@ pub fn parse_command(buffer: &[u8]) -> Result<Option<(Vec<Vec<u8>>, usize)>, Res
         .trim()
         .parse()
         .map_err(|_| RespError::InvalidFormat)?;
-    let mut args = Vec::with_capacity(count);
+    if count > MAX_ARRAY_LEN {
+        return Err(RespError::InvalidFormat);
+    }
+    // Do not preallocate from the untrusted argument count.
+    let mut args = Vec::new();
 
     // Parse each Bulk String argument
     for _ in 0..count {
@@ -85,6 +96,17 @@ pub fn parse_command(buffer: &[u8]) -> Result<Option<(Vec<Vec<u8>>, usize)>, Res
             .trim()
             .parse()
             .map_err(|_| RespError::InvalidFormat)?;
+        if len > MAX_BULK_LEN {
+            return Err(RespError::InvalidFormat);
+        }
+
+        // Only allocate once the complete payload is present in the buffer, so
+        // the allocation is bounded by bytes actually received.
+        let needed = len.checked_add(2).ok_or(RespError::InvalidFormat)?;
+        let remaining = buffer.len().saturating_sub(cursor.position() as usize);
+        if remaining < needed {
+            return Ok(None); // Incomplete bulk string
+        }
 
         // Read the actual data
         let mut arg = vec![0u8; len];
@@ -106,6 +128,26 @@ pub fn parse_command(buffer: &[u8]) -> Result<Option<(Vec<Vec<u8>>, usize)>, Res
 
     // Return the parsed arguments and the total bytes consumed
     Ok(Some((args, cursor.position() as usize)))
+}
+
+/// Result of attempting to pull one complete RESP command off a stream buffer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ParsedCommand {
+    Command(Vec<Vec<u8>>),
+    NeedMore,
+    Invalid,
+}
+
+/// Parses and consumes the next complete RESP command from `buffer`.
+pub fn parse_next_command(buffer: &mut Vec<u8>) -> ParsedCommand {
+    match parse_command(buffer.as_slice()) {
+        Ok(Some((args, consumed))) => {
+            buffer.drain(..consumed);
+            ParsedCommand::Command(args)
+        }
+        Ok(None) => ParsedCommand::NeedMore,
+        Err(_) => ParsedCommand::Invalid,
+    }
 }
 
 #[cfg(test)]
@@ -138,5 +180,53 @@ mod tests {
     fn test_parse_incomplete() {
         let input = b"*2\r\n$3\r\nGET\r\n";
         assert!(parse_command(input).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_parse_rejects_huge_bulk_length() {
+        let input = b"*1\r\n$9999999999\r\n";
+        assert!(matches!(
+            parse_command(input),
+            Err(RespError::InvalidFormat)
+        ));
+    }
+
+    #[test]
+    fn test_parse_rejects_u64_max_bulk_length() {
+        let input = b"*1\r\n$18446744073709551615\r\n";
+        assert!(matches!(
+            parse_command(input),
+            Err(RespError::InvalidFormat)
+        ));
+    }
+
+    #[test]
+    fn test_parse_rejects_huge_array_count() {
+        let input = b"*999999999\r\n";
+        assert!(matches!(
+            parse_command(input),
+            Err(RespError::InvalidFormat)
+        ));
+    }
+
+    #[test]
+    fn test_parse_incomplete_bulk_within_limit_does_not_allocate() {
+        let input = b"*1\r\n$1000000\r\nshort";
+        assert!(parse_command(input).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_parse_next_command_consumes_only_one_frame() {
+        let mut buffer = b"*1\r\n$4\r\nPING\r\n*1\r\n$4\r\nECHO\r\n".to_vec();
+        assert_eq!(
+            parse_next_command(&mut buffer),
+            ParsedCommand::Command(vec![b"PING".to_vec()])
+        );
+        assert_eq!(
+            parse_next_command(&mut buffer),
+            ParsedCommand::Command(vec![b"ECHO".to_vec()])
+        );
+        assert!(buffer.is_empty());
+        assert_eq!(parse_next_command(&mut buffer), ParsedCommand::NeedMore);
     }
 }

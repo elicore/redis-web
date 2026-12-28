@@ -1,4 +1,7 @@
-use crate::format::{content_type_for_extension, select_jsonp_callback, OutputFormat};
+use crate::format::{
+    content_type_for_extension, is_valid_content_type_override, is_valid_jsonp_callback,
+    select_jsonp_callback, OutputFormat,
+};
 use crate::interfaces::{ExecutableCommand, ParseRequestInput, RequestParser};
 
 #[derive(Debug, Clone)]
@@ -17,6 +20,8 @@ pub enum RequestParseError {
     InvalidDatabaseIndex,
     MissingCommandAfterDatabasePrefix,
     InvalidCommand(String),
+    InvalidJsonpCallback,
+    InvalidContentType,
 }
 
 /// Default parser that implements Webdis URL and output-format semantics.
@@ -89,6 +94,9 @@ fn parse_http_request(input: ParseRequestInput<'_>) -> Result<ParsedRequest, Req
         args.push(body.to_vec());
     }
 
+    let command = ExecutableCommand::from_name_and_args(target_database, command_name, args)
+        .map_err(|_| RequestParseError::EmptyCommand)?;
+
     let mut output_format = OutputFormat::Json;
     if let Some(ext) = extension.as_deref() {
         if let Some(format) = OutputFormat::from_extension(ext) {
@@ -97,25 +105,38 @@ fn parse_http_request(input: ParseRequestInput<'_>) -> Result<ParsedRequest, Req
     }
 
     let jsonp_callback = if output_format == OutputFormat::Json {
-        select_jsonp_callback(input.params).map(|cb| cb.to_string())
+        match select_jsonp_callback(input.params) {
+            Some(cb) => {
+                if !is_valid_jsonp_callback(cb) {
+                    return Err(RequestParseError::InvalidJsonpCallback);
+                }
+                Some(cb.to_string())
+            }
+            None => None,
+        }
     } else {
         None
     };
 
-    let content_type_override = input
+    let content_type_override = match input
         .params
         .get("type")
-        .and_then(|value| (!value.is_empty()).then_some(value.clone()));
+        .and_then(|value| (!value.is_empty()).then_some(value))
+    {
+        Some(value) => {
+            if !is_valid_content_type_override(value) {
+                return Err(RequestParseError::InvalidContentType);
+            }
+            Some(value.clone())
+        }
+        None => None,
+    };
     let extension_content_type = extension
         .as_deref()
         .and_then(|ext| content_type_for_extension(ext));
 
     Ok(ParsedRequest {
-        command: ExecutableCommand {
-            target_database,
-            command_name,
-            args,
-        },
+        command,
         output_format,
         jsonp_callback,
         content_type_override,
@@ -153,6 +174,25 @@ mod tests {
     use super::*;
     use crate::interfaces::ParseRequestInput;
     use std::collections::HashMap;
+
+    #[test]
+    fn parser_rejects_empty_command() {
+        let params = HashMap::new();
+        for command_path in ["", "/"] {
+            let err = parse_http_request(ParseRequestInput {
+                command_path,
+                params: &params,
+                default_database: 0,
+                body: None,
+                etag_enabled: true,
+            })
+            .expect_err("empty command should fail");
+            assert!(
+                matches!(err, RequestParseError::EmptyCommand),
+                "path {command_path:?} produced {err:?}"
+            );
+        }
+    }
 
     #[test]
     fn parser_supports_db_prefix_and_suffix() {
@@ -238,6 +278,62 @@ mod tests {
         assert_eq!(parsed.command.command_name, "GET");
         assert_eq!(parsed.command.args, vec![b"key.msgpack".to_vec()]);
         assert_eq!(parsed.output_format, OutputFormat::Json);
+    }
+
+    #[test]
+    fn parser_rejects_invalid_jsonp_callback() {
+        let mut params = HashMap::new();
+        params.insert("jsonp".to_string(), "alert(1)".to_string());
+
+        let err = parse_http_request(ParseRequestInput {
+            command_path: "GET/key",
+            params: &params,
+            default_database: 0,
+            body: None,
+            etag_enabled: true,
+        })
+        .expect_err("invalid jsonp callback should fail");
+
+        assert!(matches!(err, RequestParseError::InvalidJsonpCallback));
+    }
+
+    #[test]
+    fn parser_rejects_unsafe_content_type_override() {
+        for value in ["text/html", "application/pdf\r\nX-Evil: 1"] {
+            let mut params = HashMap::new();
+            params.insert("type".to_string(), value.to_string());
+
+            let err = parse_http_request(ParseRequestInput {
+                command_path: "GET/key",
+                params: &params,
+                default_database: 0,
+                body: None,
+                etag_enabled: true,
+            })
+            .expect_err("unsafe type override should fail");
+
+            assert!(matches!(err, RequestParseError::InvalidContentType));
+        }
+    }
+
+    #[test]
+    fn parser_accepts_allowlisted_content_type_override() {
+        let mut params = HashMap::new();
+        params.insert("type".to_string(), "application/pdf".to_string());
+
+        let parsed = parse_http_request(ParseRequestInput {
+            command_path: "GET/key",
+            params: &params,
+            default_database: 0,
+            body: None,
+            etag_enabled: true,
+        })
+        .expect("allowlisted content type should parse");
+
+        assert_eq!(
+            parsed.content_type_override.as_deref(),
+            Some("application/pdf")
+        );
     }
 
     #[test]

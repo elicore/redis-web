@@ -1,0 +1,53 @@
+name: Run Rust test suite
+description: Build and run the shared unit, functional, and gated integration tiers through Makefile targets.
+
+inputs:
+  cargo-flags:
+    description: Cargo profile flags passed to the Makefile targets (for example --release).
+    required: false
+    default: --release
+  run-integration:
+    description: Whether to run the Redis-backed integration and compat tiers.
+    required: false
+    default: 'false'
+  archive-artifact:
+    description: Artifact name for archived server logs; empty disables upload.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Build
+      shell: bash
+      run: make build CARGO_FLAGS="${{ inputs.cargo-flags }} --workspace"
+
+    - name: Compile test binaries (regression guard)
+      shell: bash
+      run: make test_compile CARGO_TEST_FLAGS="${{ inputs.cargo-flags }}"
+
+    - name: Run unit tests
+      shell: bash
+      run: make test_unit CARGO_TEST_FLAGS="${{ inputs.cargo-flags }}"
+
+    - name: Run functional tests
+      shell: bash
+      run: make test_functional CARGO_TEST_FLAGS="${{ inputs.cargo-flags }}"
+
+    - name: Run integration tests
+      if: ${{ inputs.run-integration == 'true' }}
+      shell: bash
+      run: |
+        make test_integration_core CARGO_TEST_FLAGS="${{ inputs.cargo-flags }}"
+        make test_grpc CARGO_TEST_FLAGS="${{ inputs.cargo-flags }}"
+        make test_compat CARGO_TEST_FLAGS="${{ inputs.cargo-flags }}"
+
+    - name: Archive logs
+      if: ${{ always() && inputs.archive-artifact != '' }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ${{ inputs.archive-artifact }}
+        path: |
+          redis-web.log
+          webdis.log
+        if-no-files-found: ignore

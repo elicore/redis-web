@@ -35,7 +35,7 @@ discover the service without a separate proto step.
 ## Start the server
 
 ```bash
-cargo run -p redis-web --bin redis-web-grpc -- docs/examples/config/redis-web.grpc.json
+cargo run -p redis-web --features grpc --bin redis-web-grpc -- docs/examples/config/redis-web.grpc.json
 ```
 
 In this mode, `redis-web-grpc` serves only gRPC. The HTTP, WebSocket, and

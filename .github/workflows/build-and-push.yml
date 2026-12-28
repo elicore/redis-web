@@ -27,13 +27,13 @@ jobs:
       image_digest: ${{ steps.build-and-push.outputs.digest }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to Container registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -48,7 +48,7 @@ jobs:
 
       - name: Extract metadata (tags, labels) for Docker
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: |
             ${{ env.REGISTRY }}/${{ env.owner_lc }}/redis-web
@@ -62,7 +62,7 @@ jobs:
 
       - name: Build and push Docker images
         id: build-and-push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: true
@@ -76,15 +76,10 @@ jobs:
         run: |
           echo "IMAGE_NAME=ghcr.io/${{ env.owner_lc }}/redis-web" >> "$GITHUB_ENV"
           echo "LEGACY_IMAGE_NAME=ghcr.io/${{ env.owner_lc }}/webdis" >> "$GITHUB_ENV"
-          if [[ "${{ github.event_name }}" == "release" ]]; then
-            echo "IMAGE_TAG=${{ github.event.release.tag_name }}" >> "$GITHUB_ENV"
-          else
-            echo "IMAGE_TAG=$(echo ${{ github.sha }} | cut -c1-7)" >> "$GITHUB_ENV"
-          fi
 
       - name: Install cosign
         if: env.COSIGN_KEY != ''
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
 
       - name: Decode COSIGN key
         if: env.COSIGN_KEY != ''
@@ -92,10 +87,56 @@ jobs:
           echo "${COSIGN_KEY}" | base64 --decode > "$HOME/cosign.key"
           chmod 600 "$HOME/cosign.key"
 
-      - name: Sign images with cosign
+      - name: Sign images with cosign by digest
+        if: env.COSIGN_KEY != ''
+        env:
+          IMAGE_DIGEST: ${{ steps.build-and-push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${IMAGE_DIGEST}" ]]; then
+            echo "Build did not expose an image digest" >&2
+            exit 1
+          fi
+          cosign sign --yes --key "$HOME/cosign.key" "${IMAGE_NAME}@${IMAGE_DIGEST}"
+          cosign sign --yes --key "$HOME/cosign.key" "${LEGACY_IMAGE_NAME}@${IMAGE_DIGEST}"
+
+  verify:
+    runs-on: ubuntu-latest
+    needs: build
+    if: needs.build.outputs.image_digest != ''
+    env:
+      COSIGN_KEY: ${{ secrets.COSIGN_KEY }}
+      COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+    steps:
+      - name: Install cosign
+        if: env.COSIGN_KEY != ''
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+
+      - name: Log in to Container registry
+        if: env.COSIGN_KEY != ''
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Decode COSIGN key and derive public key
         if: env.COSIGN_KEY != ''
         run: |
-          cosign sign --key "$HOME/cosign.key" "${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}"
-          cosign sign --key "$HOME/cosign.key" "${{ env.IMAGE_NAME }}:latest"
-          cosign sign --key "$HOME/cosign.key" "${{ env.LEGACY_IMAGE_NAME }}:${{ env.IMAGE_TAG }}"
-          cosign sign --key "$HOME/cosign.key" "${{ env.LEGACY_IMAGE_NAME }}:latest"
+          set -euo pipefail
+          echo "${COSIGN_KEY}" | base64 --decode > "$HOME/cosign.key"
+          chmod 600 "$HOME/cosign.key"
+          cosign public-key --key "$HOME/cosign.key" > "$HOME/cosign.pub"
+
+      - name: Verify signed images by digest
+        if: env.COSIGN_KEY != ''
+        run: |
+          set -euo pipefail
+          OWNER_LC="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_DIGEST="${{ needs.build.outputs.image_digest }}"
+          if [[ -z "${IMAGE_DIGEST}" ]]; then
+            echo "Build job did not expose an image digest" >&2
+            exit 1
+          fi
+          cosign verify --key "$HOME/cosign.pub" "ghcr.io/${OWNER_LC}/redis-web@${IMAGE_DIGEST}"
+          cosign verify --key "$HOME/cosign.pub" "ghcr.io/${OWNER_LC}/webdis@${IMAGE_DIGEST}"

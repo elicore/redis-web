@@ -69,7 +69,7 @@ Run and debug:
 ```bash
 cargo run -p redis-web --bin redis-web -- redis-web.min.json
 cargo run -p redis-web --release --bin redis-web -- redis-web.json
-cargo run -p redis-web --bin redis-web-grpc -- docs/examples/config/redis-web.grpc.json
+cargo run -p redis-web --features grpc --bin redis-web-grpc -- docs/examples/config/redis-web.grpc.json
 cargo run -p redis-web -- --write-default-config --config ./redis-web.generated.json
 ./scripts/start-redis-web.sh --mode dev
 ./scripts/start-redis-web.sh --mode run --tag redis-web:dev --config redis-web.json
@@ -202,8 +202,11 @@ CI workflow:
   compat build helpers when OpenSSL is not discoverable via `pkg-config`.
 - Helper scripts expose a few operator hooks such as `CONFIG` in `start-redis-web.sh` and
   `HOST` / `PORT` in the hiredis benchmark workflow.
-
-> TODO: No Cargo feature-flag matrix is documented in this repository today.
+- Cargo features: `redis-web` and `redis-web-runtime` default to the REST/WS surface only.
+  Enable `compat` for `/__compat/*` hiredis sessions and `grpc` for the tonic gateway and
+  `redis-web-grpc` binary; `redis-web-bench` enables `grpc`. CI verifies the default surface
+  with `./scripts/check-default-surface.sh` (including `--self-test`) and all features with
+  `cargo check --workspace --all-targets --all-features`.
 
 ## Further Reading
 - [`README.md`](README.md)

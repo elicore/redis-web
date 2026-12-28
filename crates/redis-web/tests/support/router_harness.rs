@@ -3,6 +3,7 @@
 use crate::support::stub_executor::ScriptedStubExecutor;
 use redis_web_core::config::Config;
 use redis_web_core::request::WebdisRequestParser;
+#[cfg(feature = "grpc")]
 use redis_web_runtime::grpc;
 use redis_web_runtime::server::{self, ServerDependencies};
 use std::net::SocketAddr;
@@ -15,6 +16,7 @@ pub struct FunctionalServer {
     _task: JoinHandle<()>,
 }
 
+#[cfg(feature = "grpc")]
 pub struct GrpcFunctionalServer {
     pub addr: SocketAddr,
     _task: JoinHandle<()>,
@@ -22,26 +24,9 @@ pub struct GrpcFunctionalServer {
 
 impl FunctionalServer {
     pub async fn spawn(config: Config, executor: Arc<ScriptedStubExecutor>) -> Self {
-        let pool =
-            redis_web_runtime::redis::create_pool(&config).expect("pool config should be valid");
-        let pools = Arc::new(redis_web_runtime::redis::DatabasePoolRegistry::new(
-            config.clone(),
-            pool,
-        ));
-        let pubsub_client = redis_web_runtime::redis::create_pubsub_client(&config)
-            .expect("pubsub client config should be valid");
-        let pubsub = redis_web_runtime::pubsub::PubSubManager::new(pubsub_client);
-
-        let app = server::build_router_with_dependencies(
-            &config,
-            ServerDependencies {
-                request_parser: Arc::new(WebdisRequestParser),
-                command_executor: executor,
-            },
-            pools,
-            pubsub,
-            None,
-        );
+        let dependencies = ServerDependencies::new(Arc::new(WebdisRequestParser), executor);
+        let app = server::build_router_with_dependencies(&config, dependencies)
+            .expect("ACL config should be valid");
 
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
@@ -49,40 +34,22 @@ impl FunctionalServer {
         let addr = listener.local_addr().expect("addr missing");
 
         let task = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .await
-            .expect("functional server crashed");
+            server::serve_with_listener(&config, app, listener)
+                .await
+                .expect("functional server crashed");
         });
 
         Self { addr, _task: task }
     }
 }
 
+#[cfg(feature = "grpc")]
 impl GrpcFunctionalServer {
     pub async fn spawn(config: Config, executor: Arc<ScriptedStubExecutor>) -> Self {
-        let pool =
-            redis_web_runtime::redis::create_pool(&config).expect("pool config should be valid");
-        let pools = Arc::new(redis_web_runtime::redis::DatabasePoolRegistry::new(
-            config.clone(),
-            pool,
-        ));
-        let pubsub_client = redis_web_runtime::redis::create_pubsub_client(&config)
-            .expect("pubsub client config should be valid");
-        let pubsub = redis_web_runtime::pubsub::PubSubManager::new(pubsub_client);
-
-        let components = server::build_runtime_with_dependencies(
-            &config,
-            ServerDependencies {
-                request_parser: Arc::new(WebdisRequestParser),
-                command_executor: executor,
-            },
-            pools,
-            pubsub,
-            None,
-        );
+        let dependencies = ServerDependencies::new(Arc::new(WebdisRequestParser), executor);
+        let components = server::build_runtime_with_dependencies(&config, dependencies)
+            .expect("ACL config should be valid");
+        let app_state = components.into_app_state();
 
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
@@ -90,7 +57,7 @@ impl GrpcFunctionalServer {
         let addr = listener.local_addr().expect("addr missing");
 
         let task = tokio::spawn(async move {
-            grpc::serve_with_listener(&config, components.app_state, listener)
+            grpc::serve_with_listener(&config, app_state, listener)
                 .await
                 .expect("functional gRPC server crashed");
         });

@@ -23,5 +23,9 @@
     "keep_alive_sec": 15
   },
 
+  "cors": {
+    "allowed_origins": []
+  },
+
   "verbosity": 3
 }

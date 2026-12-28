@@ -1,10 +1,35 @@
 use std::env;
 use std::path::PathBuf;
 
+#[path = "build_source.rs"]
+mod build_source;
+
+use build_source::{existing_candidate_source_dirs, resolve_hiredis_source, source_digest};
+
 fn main() {
     println!("cargo:rerun-if-env-changed=REDIS_WEB_HIREDIS_SRC_DIR");
+    println!("cargo:rerun-if-changed=build_source.rs");
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let upstream = resolve_hiredis_source_dir(&manifest_dir);
+    for candidate in existing_candidate_source_dirs(&manifest_dir) {
+        println!("cargo:rerun-if-changed={}", candidate.display());
+    }
+    let override_dir = env::var_os("REDIS_WEB_HIREDIS_SRC_DIR").map(PathBuf::from);
+    if let Some(override_path) = &override_dir {
+        if override_path.exists() {
+            println!("cargo:rerun-if-changed={}", override_path.display());
+        }
+    }
+    let resolved = resolve_hiredis_source(&manifest_dir, override_dir.as_deref())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let upstream = resolved.path;
+    let digest = source_digest(&upstream)
+        .unwrap_or_else(|error| panic!("failed to hash {}: {error}", upstream.display()));
+    println!(
+        "cargo:warning=redis-web-hiredis-compat using hiredis source from {}: {} (digest {})",
+        resolved.origin,
+        upstream.display(),
+        digest
+    );
 
     let sources = [
         "alloc.c",
@@ -49,47 +74,4 @@ fn main() {
     }
 
     build.compile("hiredis_upstream");
-}
-
-fn resolve_hiredis_source_dir(manifest_dir: &PathBuf) -> PathBuf {
-    let mut candidates = Vec::new();
-
-    if let Ok(override_dir) = env::var("REDIS_WEB_HIREDIS_SRC_DIR") {
-        let override_path = PathBuf::from(override_dir);
-        candidates.push(("REDIS_WEB_HIREDIS_SRC_DIR", override_path));
-    }
-
-    candidates.push((
-        "submodule",
-        manifest_dir
-            .join("../../subprojects/redispy-hiredis-compat/vendor/hiredis-py/vendor/hiredis"),
-    ));
-    candidates.push(("vendored", manifest_dir.join("vendor/hiredis")));
-
-    for (source, candidate) in &candidates {
-        if candidate.join("hiredis.c").is_file() {
-            let resolved = candidate
-                .canonicalize()
-                .unwrap_or_else(|_| candidate.to_path_buf());
-            println!(
-                "cargo:warning=redis-web-hiredis-compat using hiredis source from {}: {}",
-                source,
-                resolved.display()
-            );
-            return resolved;
-        }
-    }
-
-    let searched = candidates
-        .iter()
-        .map(|(source, path)| format!("  - {}: {}", source, path.display()))
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    panic!(
-        "unable to locate hiredis C sources.\nsearched:\n{}\n\n\
-run one of:\n  - make compat_redispy_bootstrap\n  - git submodule update --init --recursive\n\n\
-or set REDIS_WEB_HIREDIS_SRC_DIR=/absolute/path/to/hiredis",
-        searched
-    );
 }

@@ -3,24 +3,42 @@ name = "redis-web-runtime"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = []
+compat = ["dep:uuid"]
+grpc = [
+    "dep:tonic",
+    "dep:tonic-health",
+    "dep:tonic-reflection",
+    "dep:prost",
+    "dep:tonic-build",
+    "dep:protoc-bin-vendored",
+]
+
 [dependencies]
 async-stream = "0.3.6"
 axum = { version = "0.8", features = ["ws"] }
 deadpool = { version = "0.12", features = ["rt_tokio_1"] }
 futures = "0.3"
+hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 redis = { version = "1.0.3", features = ["tokio-comp", "connection-manager", "tokio-native-tls-comp"] }
 redis-web-core = { path = "../redis-web-core" }
 serde_json = "1.0"
 sha1 = "0.10"
 tokio = { version = "1.49", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["net"] }
-tonic = { version = "0.12", features = ["transport"] }
-tonic-health = "0.12"
-tonic-reflection = "0.12"
+tonic = { version = "0.12", features = ["transport"], optional = true }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["timeout"] }
+tonic-health = { version = "0.12", optional = true }
+tonic-reflection = { version = "0.12", optional = true }
 tracing = "0.1"
-uuid = { version = "1.10", features = ["v4"] }
-prost = "0.13"
+uuid = { version = "1.10", features = ["v4"], optional = true }
+prost = { version = "0.13", optional = true }
+
+[dev-dependencies]
+tracing-subscriber = "0.3"
 
 [build-dependencies]
-protoc-bin-vendored = "3"
-tonic-build = "0.12"
+protoc-bin-vendored = { version = "3", optional = true }
+tonic-build = { version = "0.12", optional = true }

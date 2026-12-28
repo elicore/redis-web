@@ -1,47 +1,48 @@
-use crate::handler::AppState;
+use crate::handler::{cross_origin_request_rejected, cross_origin_websocket_rejected, AppState};
+use crate::pipeline::{auth_context_from_headers, CommandPipeline, CommandPipelineError};
 use axum::body::{Body, Bytes};
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::{SinkExt, StreamExt};
 use redis::aio::MultiplexedConnection;
 use redis::Value;
-use redis_web_core::config::{CompatHiRedisConfig, Config};
-use redis_web_core::resp;
+use redis_web_core::config::Config;
+use redis_web_core::interfaces::{
+    AuthContext, CommandExecutor, ExecutableCommand, ExecutionFuture,
+};
+use redis_web_core::resp::{self, ParsedCommand};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
-use tracing::warn;
+use tracing::{debug, warn};
 use uuid::Uuid;
 
 #[derive(Clone)]
-pub struct CompatSessionSettings {
-    pub enabled: bool,
-    pub path_prefix: String,
-    pub session_ttl: Duration,
-    pub max_sessions: usize,
-    pub max_pipeline_commands: usize,
+pub(crate) struct CompatSessionSettings {
+    pub(crate) path_prefix: String,
+    pub(crate) session_ttl: Duration,
+    pub(crate) max_sessions: usize,
+    pub(crate) max_pipeline_commands: usize,
+    pub(crate) max_session_creates_per_minute: usize,
 }
 
 impl CompatSessionSettings {
-    pub fn from_config(config: &Config) -> Self {
-        let cfg = config
-            .compat_hiredis
-            .clone()
-            .unwrap_or_else(CompatHiRedisConfig::default);
+    pub(crate) fn from_config(config: &Config) -> Self {
+        let cfg = config.compat_hiredis.clone().unwrap_or_default();
         let path_prefix = normalize_prefix(&cfg.path_prefix);
         Self {
-            enabled: cfg.enabled,
             path_prefix,
             session_ttl: Duration::from_secs(cfg.session_ttl_sec),
             max_sessions: cfg.max_sessions,
             max_pipeline_commands: cfg.max_pipeline_commands,
+            max_session_creates_per_minute: cfg.max_session_creates_per_minute,
         }
     }
 }
@@ -61,20 +62,22 @@ fn normalize_prefix(prefix: &str) -> String {
     }
 }
 
-pub struct CompatSessionManager {
+pub(crate) struct CompatSessionManager {
     settings: CompatSessionSettings,
     command_client: redis::Client,
     pubsub_client: redis::Client,
     sessions: RwLock<HashMap<String, Arc<CompatSession>>>,
+    create_attempts: Mutex<HashMap<IpAddr, Vec<Instant>>>,
 }
 
-pub enum CreateSessionError {
+pub(crate) enum CreateSessionError {
     LimitReached,
+    RateLimited,
     BackendUnavailable(String),
 }
 
 impl CompatSessionManager {
-    pub fn new(config: &Config) -> Result<Self, redis::RedisError> {
+    pub(crate) fn new(config: &Config) -> Result<Self, redis::RedisError> {
         let settings = CompatSessionSettings::from_config(config);
         let command_client = crate::redis::create_client(config)?;
         let pubsub_client = crate::redis::create_pubsub_client(config)?;
@@ -84,14 +87,37 @@ impl CompatSessionManager {
             command_client,
             pubsub_client,
             sessions: RwLock::new(HashMap::new()),
+            create_attempts: Mutex::new(HashMap::new()),
         })
     }
 
-    pub fn settings(&self) -> &CompatSessionSettings {
+    pub(crate) fn settings(&self) -> &CompatSessionSettings {
         &self.settings
     }
 
-    pub async fn create_session(&self) -> Result<Arc<CompatSession>, CreateSessionError> {
+    async fn record_create_attempt(&self, client_ip: IpAddr) -> bool {
+        let now = Instant::now();
+        let window = Duration::from_secs(60);
+        let mut attempts = self.create_attempts.lock().await;
+        attempts.retain(|_, entries| {
+            entries.retain(|at| now.saturating_duration_since(*at) < window);
+            !entries.is_empty()
+        });
+        let entries = attempts.entry(client_ip).or_default();
+        if entries.len() >= self.settings.max_session_creates_per_minute {
+            return false;
+        }
+        entries.push(now);
+        true
+    }
+
+    pub(crate) async fn create_session(
+        &self,
+        client_ip: IpAddr,
+    ) -> Result<Arc<CompatSession>, CreateSessionError> {
+        if !self.record_create_attempt(client_ip).await {
+            return Err(CreateSessionError::RateLimited);
+        }
         self.sweep_expired().await;
 
         {
@@ -123,7 +149,7 @@ impl CompatSessionManager {
         Ok(session)
     }
 
-    pub async fn get_session(&self, id: &str) -> Option<Arc<CompatSession>> {
+    pub(crate) async fn get_session(&self, id: &str) -> Option<Arc<CompatSession>> {
         self.sweep_expired().await;
 
         let session = {
@@ -138,7 +164,7 @@ impl CompatSessionManager {
         session
     }
 
-    pub async fn remove_session(&self, id: &str) -> bool {
+    pub(crate) async fn remove_session(&self, id: &str) -> bool {
         let mut sessions = self.sessions.write().await;
         sessions.remove(id).is_some()
     }
@@ -165,7 +191,7 @@ impl CompatSessionManager {
     }
 }
 
-pub struct CompatSession {
+pub(crate) struct CompatSession {
     id: String,
     created_at: Instant,
     last_access: Mutex<Instant>,
@@ -193,11 +219,11 @@ impl CompatSession {
         }
     }
 
-    pub fn id(&self) -> &str {
+    pub(crate) fn id(&self) -> &str {
         &self.id
     }
 
-    pub fn created_at(&self) -> Instant {
+    pub(crate) fn created_at(&self) -> Instant {
         self.created_at
     }
 
@@ -240,32 +266,34 @@ impl CompatSession {
         }
     }
 
-    async fn execute_command(&self, args: Vec<Vec<u8>>) -> Vec<u8> {
+    async fn execute_command(
+        &self,
+        state: &AppState,
+        auth: &AuthContext,
+        args: Vec<Vec<u8>>,
+    ) -> Vec<u8> {
         self.touch().await;
 
-        if args.is_empty() {
-            return b"-ERR Empty command\r\n".to_vec();
+        let command = match ExecutableCommand::from_parts(state.default_database, args) {
+            Ok(command) => command,
+            Err(_) => return b"-ERR Empty command\r\n".to_vec(),
+        };
+
+        let pipeline = CommandPipeline::from_state(state);
+        if is_pubsub_control(&command.command_name) {
+            if let Err(error) = pipeline.authorize(auth, &command) {
+                return pipeline_error_to_resp(error);
+            }
+            return self
+                .execute_pubsub_control(command.command_name.to_ascii_uppercase(), command.args)
+                .await;
         }
 
-        let command_name = String::from_utf8_lossy(&args[0]).to_ascii_uppercase();
-        match command_name.as_str() {
-            "SUBSCRIBE" | "PSUBSCRIBE" | "UNSUBSCRIBE" | "PUNSUBSCRIBE" => {
-                self.execute_pubsub_control(command_name, args[1..].to_vec())
-                    .await
-            }
-            _ => {
-                let mut redis_cmd = redis::cmd(&command_name);
-                for arg in args.iter().skip(1) {
-                    redis_cmd.arg(arg);
-                }
-
-                let mut conn = self.command_conn.lock().await;
-                let result: Result<Value, _> = redis_cmd.query_async(&mut *conn).await;
-                match result {
-                    Ok(value) => resp::value_to_resp(&value),
-                    Err(error) => format!("-ERR {}\r\n", error).into_bytes(),
-                }
-            }
+        let executor = SessionConnectionExecutor { session: self };
+        let pipeline = CommandPipeline::new(&state.acl, &executor);
+        match pipeline.execute(auth, &command).await {
+            Ok(value) => resp::value_to_resp(&value),
+            Err(error) => pipeline_error_to_resp(error),
         }
     }
 
@@ -313,8 +341,11 @@ impl CompatSession {
             let mut pubsub = match client.get_async_pubsub().await {
                 Ok(pubsub) => pubsub,
                 Err(error) => {
-                    let _ = push_tx
-                        .send(format!("-ERR pubsub init failed: {}\r\n", error).into_bytes());
+                    broadcast_to_compat_clients(
+                        &push_tx,
+                        format!("-ERR pubsub init failed: {}\r\n", error).into_bytes(),
+                        "pubsub_init_failed",
+                    );
                     return;
                 }
             };
@@ -332,7 +363,9 @@ impl CompatSession {
                         cmd.args,
                     )
                     .await;
-                    let _ = cmd.responder.send(result);
+                    if cmd.responder.send(result).is_err() {
+                        debug!("Dropping compat pub/sub response: requester closed");
+                    }
                 }
 
                 {
@@ -358,10 +391,14 @@ impl CompatSession {
                                     Value::BulkString(payload),
                                 ]))
                             };
-                            let _ = push_tx.send(frame);
+                            broadcast_to_compat_clients(&push_tx, frame, "pubsub_message");
                         }
                         Ok(None) => {
-                            let _ = push_tx.send(b"-ERR pubsub stream ended\r\n".to_vec());
+                            broadcast_to_compat_clients(
+                                &push_tx,
+                                b"-ERR pubsub stream ended\r\n".to_vec(),
+                                "pubsub_stream_ended",
+                            );
                             return;
                         }
                         Err(_) => {
@@ -377,6 +414,50 @@ impl CompatSession {
         let mut guard = self.pubsub_cmd_tx.lock().await;
         *guard = Some(tx.clone());
         Ok(tx)
+    }
+}
+
+struct SessionConnectionExecutor<'a> {
+    session: &'a CompatSession,
+}
+
+impl CommandExecutor for SessionConnectionExecutor<'_> {
+    fn execute<'a>(&'a self, request: &'a ExecutableCommand) -> ExecutionFuture<'a> {
+        Box::pin(async move {
+            let mut connection = self.session.command_conn.lock().await;
+            crate::executor::execute_redis_command(&mut *connection, request).await
+        })
+    }
+}
+
+fn is_pubsub_control(command_name: &str) -> bool {
+    matches!(
+        command_name.to_ascii_uppercase().as_str(),
+        "SUBSCRIBE" | "PSUBSCRIBE" | "UNSUBSCRIBE" | "PUNSUBSCRIBE"
+    )
+}
+
+fn pipeline_error_to_resp(error: CommandPipelineError) -> Vec<u8> {
+    match error {
+        CommandPipelineError::Forbidden => b"-ERR forbidden\r\n".to_vec(),
+        CommandPipelineError::Execution(error) => format!("-ERR {}\r\n", error).into_bytes(),
+    }
+}
+
+fn broadcast_to_compat_clients(
+    push_tx: &broadcast::Sender<Vec<u8>>,
+    frame: Vec<u8>,
+    event: &'static str,
+) -> bool {
+    match push_tx.send(frame) {
+        Ok(_) => true,
+        Err(_) => {
+            debug!(
+                event,
+                "Dropping compat pub/sub frame: no active subscribers"
+            );
+            false
+        }
     }
 }
 
@@ -496,17 +577,29 @@ async fn handle_pubsub_command(
     Ok(replies)
 }
 
-pub async fn create_session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+pub(crate) async fn create_session(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if csrf_rejected(&state, &headers) {
+        return cross_origin_forbidden_response();
+    }
+
     let Some(manager) = state.compat_hiredis.clone() else {
         return with_cors((StatusCode::NOT_FOUND, Body::from("compat disabled")).into_response());
     };
+
+    if !session_endpoint_allowed(&state, addr, &headers, "SESSION") {
+        return forbidden_response();
+    }
 
     let host = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("127.0.0.1");
 
-    match manager.create_session().await {
+    match manager.create_session(addr.ip()).await {
         Ok(session) => {
             let prefix = manager.settings().path_prefix.clone();
             let id = session.id().to_string();
@@ -528,6 +621,13 @@ pub async fn create_session(State(state): State<Arc<AppState>>, headers: HeaderM
             )
                 .into_response(),
         ),
+        Err(CreateSessionError::RateLimited) => with_cors(
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                axum::Json(json!({"error": "compat session rate limit exceeded"})),
+            )
+                .into_response(),
+        ),
         Err(CreateSessionError::BackendUnavailable(error)) => with_cors(
             (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -538,13 +638,23 @@ pub async fn create_session(State(state): State<Arc<AppState>>, headers: HeaderM
     }
 }
 
-pub async fn delete_session(
+pub(crate) async fn delete_session(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
 ) -> Response {
+    if csrf_rejected(&state, &headers) {
+        return cross_origin_forbidden_response();
+    }
+
     let Some(manager) = state.compat_hiredis.clone() else {
         return with_cors((StatusCode::NOT_FOUND, Body::from("compat disabled")).into_response());
     };
+
+    if !session_endpoint_allowed(&state, addr, &headers, "SESSION") {
+        return forbidden_response();
+    }
 
     if manager.remove_session(&session_id).await {
         with_cors(StatusCode::NO_CONTENT.into_response())
@@ -553,13 +663,17 @@ pub async fn delete_session(
     }
 }
 
-pub async fn command_raw(
+pub(crate) async fn command_raw(
     State(state): State<Arc<AppState>>,
     Path(session_path): Path<String>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if csrf_rejected(&state, &headers) {
+        return cross_origin_forbidden_response();
+    }
+
     let Some(manager) = state.compat_hiredis.clone() else {
         return with_cors((StatusCode::NOT_FOUND, Body::from("compat disabled")).into_response());
     };
@@ -569,7 +683,7 @@ pub async fn command_raw(
         return with_cors((StatusCode::NOT_FOUND, Body::from("session not found")).into_response());
     };
 
-    let auth_header = extract_auth_header(&headers);
+    let auth = auth_context_from_headers(Some(addr.ip()), &headers);
 
     let mut buffer = body.to_vec();
     if buffer.is_empty() {
@@ -585,8 +699,8 @@ pub async fn command_raw(
         if buffer.is_empty() {
             break;
         }
-        match parse_next_command(&mut buffer) {
-            ParseResult::Command(args) => {
+        match resp::parse_next_command(&mut buffer) {
+            ParsedCommand::Command(args) => {
                 command_count += 1;
                 if command_count > manager.settings().max_pipeline_commands {
                     return with_cors(resp_plain(
@@ -595,21 +709,16 @@ pub async fn command_raw(
                     ));
                 }
 
-                if !is_command_allowed(&state, addr, auth_header.as_deref(), &args) {
-                    out.extend_from_slice(b"-ERR forbidden\r\n");
-                    continue;
-                }
-
-                let frame = session.execute_command(args).await;
+                let frame = session.execute_command(&state, &auth, args).await;
                 out.extend_from_slice(&frame);
             }
-            ParseResult::NeedMore => {
+            ParsedCommand::NeedMore => {
                 return with_cors(resp_plain(
                     StatusCode::BAD_REQUEST,
                     b"-ERR Incomplete RESP command\r\n".to_vec(),
                 ));
             }
-            ParseResult::Invalid => {
+            ParsedCommand::Invalid => {
                 return with_cors(resp_plain(
                     StatusCode::BAD_REQUEST,
                     b"-ERR Invalid RESP command\r\n".to_vec(),
@@ -621,13 +730,19 @@ pub async fn command_raw(
     with_cors(resp_plain(StatusCode::OK, out))
 }
 
-pub async fn stream_raw(
+pub(crate) async fn stream_raw(
     State(state): State<Arc<AppState>>,
     Path(session_path): Path<String>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
 ) -> Response {
     let Some(manager) = state.compat_hiredis.clone() else {
         return with_cors((StatusCode::NOT_FOUND, Body::from("compat disabled")).into_response());
     };
+
+    if !session_endpoint_allowed(&state, addr, &headers, "SUBSCRIBE") {
+        return forbidden_response();
+    }
 
     let session_id = normalize_raw_session_path(session_path);
     let Some(session) = manager.get_session(&session_id).await else {
@@ -647,78 +762,120 @@ pub async fn stream_raw(
         }
     };
 
-    let response = Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/plain")
-        .body(Body::from_stream(stream))
-        .unwrap();
+    let mut response = Response::new(Body::from_stream(stream));
+    *response.status_mut() = StatusCode::OK;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("text/plain"),
+    );
 
     with_cors(response)
 }
 
-pub async fn ws_raw(
+pub(crate) async fn ws_raw(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
+    if cross_origin_websocket_rejected(&headers, &state.cors.allowed_origins) {
+        return cross_origin_forbidden_response();
+    }
+
     let Some(manager) = state.compat_hiredis.clone() else {
         return with_cors((StatusCode::NOT_FOUND, Body::from("compat disabled")).into_response());
     };
+
+    if !session_endpoint_allowed(&state, addr, &headers, "SUBSCRIBE") {
+        return forbidden_response();
+    }
 
     let Some(session) = manager.get_session(&session_id).await else {
         return with_cors((StatusCode::NOT_FOUND, Body::from("session not found")).into_response());
     };
 
-    let auth_header = extract_auth_header(&headers);
+    let auth = auth_context_from_headers(Some(addr.ip()), &headers);
+    let max_pipeline_commands = manager.settings().max_pipeline_commands;
 
-    ws.on_upgrade(move |socket| handle_ws(socket, state, session, addr, auth_header))
+    ws.on_upgrade(move |socket| handle_ws(socket, state, session, auth, max_pipeline_commands))
+}
+
+struct AbortTaskOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortTaskOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn forward_ws_outbound<S>(mut sender: S, mut rx: mpsc::Receiver<Message>)
+where
+    S: futures::Sink<Message> + Unpin,
+{
+    while let Some(msg) = rx.recv().await {
+        let is_close = matches!(&msg, Message::Close(_));
+        if sender.send(msg).await.is_err() || is_close {
+            break;
+        }
+    }
+    let _ = sender.close().await;
 }
 
 async fn handle_ws(
     socket: WebSocket,
     state: Arc<AppState>,
     session: Arc<CompatSession>,
-    addr: SocketAddr,
-    auth_header: Option<String>,
+    auth: AuthContext,
+    max_pipeline_commands: usize,
 ) {
-    let (mut sender, mut receiver) = socket.split();
-    let (tx, mut rx) = mpsc::channel::<Message>(128);
+    let (sender, mut receiver) = socket.split();
+    let (tx, rx) = mpsc::channel::<Message>(128);
 
-    tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            if sender.send(msg).await.is_err() {
-                break;
-            }
-        }
-    });
+    tokio::spawn(forward_ws_outbound(sender, rx));
 
     let mut push_rx = session.subscribe_receiver();
     let tx_push = tx.clone();
-    tokio::spawn(async move {
+    let push_task = tokio::spawn(async move {
         loop {
-            match push_rx.recv().await {
-                Ok(frame) => {
-                    if tx_push.send(Message::Binary(frame.into())).await.is_err() {
-                        break;
+            tokio::select! {
+                _ = tx_push.closed() => break,
+                result = push_rx.recv() => match result {
+                    Ok(frame) => {
+                        if tx_push.send(Message::Binary(frame.into())).await.is_err() {
+                            break;
+                        }
                     }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
     });
+    let _push_task_guard = AbortTaskOnDrop(push_task);
 
     let mut buffer = Vec::new();
+    let max_buffer_size = state.max_request_size;
     while let Some(next) = receiver.next().await {
         let Ok(message) = next else {
             return;
         };
 
         match message {
-            Message::Binary(data) => buffer.extend_from_slice(&data),
-            Message::Text(text) => buffer.extend_from_slice(text.as_bytes()),
+            Message::Binary(data) => {
+                if buffer.len().saturating_add(data.len()) > max_buffer_size {
+                    close_oversized_compat(&tx).await;
+                    return;
+                }
+                buffer.extend_from_slice(&data);
+            }
+            Message::Text(text) => {
+                if buffer.len().saturating_add(text.len()) > max_buffer_size {
+                    close_oversized_compat(&tx).await;
+                    return;
+                }
+                buffer.extend_from_slice(text.as_bytes());
+            }
             Message::Close(_) => return,
             Message::Ping(payload) => {
                 if tx.send(Message::Pong(payload)).await.is_err() {
@@ -729,30 +886,42 @@ async fn handle_ws(
             _ => continue,
         }
 
+        let mut command_count = 0usize;
         loop {
-            match parse_next_command(&mut buffer) {
-                ParseResult::Command(args) => {
-                    if !is_command_allowed(&state, addr, auth_header.as_deref(), &args) {
+            match resp::parse_next_command(&mut buffer) {
+                ParsedCommand::Command(args) => {
+                    command_count += 1;
+                    if command_count > max_pipeline_commands {
                         if tx
-                            .send(Message::Binary(b"-ERR forbidden\r\n".to_vec().into()))
+                            .send(Message::Binary(
+                                b"-ERR Pipelined command limit exceeded\r\n".to_vec().into(),
+                            ))
                             .await
                             .is_err()
                         {
+                            debug!(
+                                "Dropping compat WebSocket pipeline error frame: receiver closed"
+                            );
                             return;
                         }
-                        continue;
+                        buffer.clear();
+                        break;
                     }
-
-                    let frame = session.execute_command(args).await;
+                    let frame = session.execute_command(&state, &auth, args).await;
                     if tx.send(Message::Binary(frame.into())).await.is_err() {
                         return;
                     }
                 }
-                ParseResult::NeedMore => break,
-                ParseResult::Invalid => {
-                    let _ = tx
+                ParsedCommand::NeedMore => break,
+                ParsedCommand::Invalid => {
+                    if tx
                         .send(Message::Binary(b"-ERR Invalid RESP\r\n".to_vec().into()))
-                        .await;
+                        .await
+                        .is_err()
+                    {
+                        debug!("Dropping compat WebSocket error frame: receiver closed");
+                        return;
+                    }
                     buffer.clear();
                     break;
                 }
@@ -761,44 +930,56 @@ async fn handle_ws(
     }
 }
 
-fn is_command_allowed(
+async fn close_oversized_compat(tx: &mpsc::Sender<Message>) {
+    if tx
+        .send(Message::Close(Some(CloseFrame {
+            code: 1009,
+            reason: "message too big".into(),
+        })))
+        .await
+        .is_err()
+    {
+        debug!("Failed to send oversized compat WebSocket close frame");
+    }
+}
+
+fn session_endpoint_allowed(
     state: &Arc<AppState>,
     addr: SocketAddr,
-    auth_header: Option<&str>,
-    args: &[Vec<u8>],
+    headers: &HeaderMap,
+    command: &str,
 ) -> bool {
-    if args.is_empty() {
-        return true;
-    }
-
-    let command_name = String::from_utf8_lossy(&args[0]);
-    state
-        .acl
-        .check(addr.ip(), command_name.as_ref(), auth_header)
+    let auth = auth_context_from_headers(Some(addr.ip()), headers);
+    state.acl.check_auth(&auth, command)
 }
 
-fn extract_auth_header(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok())
-        .map(|s| s.to_string())
+fn forbidden_response() -> Response {
+    with_cors(
+        (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"error": "Forbidden"})),
+        )
+            .into_response(),
+    )
 }
 
-enum ParseResult {
-    Command(Vec<Vec<u8>>),
-    NeedMore,
-    Invalid,
+fn csrf_rejected(state: &AppState, headers: &HeaderMap) -> bool {
+    let wildcard_cors = state
+        .cors
+        .allowed_origins
+        .iter()
+        .any(|origin| origin == "*");
+    cross_origin_request_rejected(headers, true, wildcard_cors)
 }
 
-fn parse_next_command(buffer: &mut Vec<u8>) -> ParseResult {
-    match resp::parse_command(buffer.as_slice()) {
-        Ok(Some((args, consumed))) => {
-            buffer.drain(..consumed);
-            ParseResult::Command(args)
-        }
-        Ok(None) => ParseResult::NeedMore,
-        Err(_) => ParseResult::Invalid,
-    }
+fn cross_origin_forbidden_response() -> Response {
+    with_cors(
+        (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"error": "Cross-origin request rejected; include the X-Requested-With header"})),
+        )
+            .into_response(),
+    )
 }
 
 fn normalize_raw_session_path(raw: String) -> String {
@@ -806,16 +987,126 @@ fn normalize_raw_session_path(raw: String) -> String {
 }
 
 fn resp_plain(status: StatusCode, payload: Vec<u8>) -> Response {
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "text/plain")
-        .body(Body::from(payload))
-        .unwrap()
+    let mut response = Response::new(Body::from(payload));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("text/plain"),
+    );
+    response
 }
 
-fn with_cors(mut response: Response) -> Response {
+fn with_cors(response: Response) -> Response {
+    // CORS headers are applied by the server security-headers middleware based on
+    // the configured allowlist; never emit a wildcard here.
     response
-        .headers_mut()
-        .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".parse().unwrap());
-    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use redis_web_core::config::CompatHiRedisConfig;
+
+    #[tokio::test]
+    async fn session_create_rate_limit_is_per_ip() {
+        let mut config = Config::default();
+        config.compat_hiredis = Some(CompatHiRedisConfig {
+            enabled: true,
+            path_prefix: "/__compat".to_string(),
+            session_ttl_sec: 300,
+            max_sessions: 4,
+            max_pipeline_commands: 4,
+            max_session_creates_per_minute: 1,
+        });
+        let manager = CompatSessionManager::new(&config).unwrap();
+        let first_ip = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        let second_ip = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 2));
+
+        assert!(manager.record_create_attempt(first_ip).await);
+        assert!(!manager.record_create_attempt(first_ip).await);
+        assert!(manager.record_create_attempt(second_ip).await);
+    }
+
+    #[test]
+    fn pipeline_errors_map_to_resp_frames() {
+        assert_eq!(
+            pipeline_error_to_resp(CommandPipelineError::Forbidden),
+            b"-ERR forbidden\r\n"
+        );
+        assert_eq!(
+            pipeline_error_to_resp(CommandPipelineError::Execution(
+                redis_web_core::interfaces::CommandExecutionError::ExecutionFailed(
+                    "boom".to_string()
+                )
+            )),
+            b"-ERR boom\r\n"
+        );
+    }
+
+    #[test]
+    fn pubsub_control_matching_is_ascii_case_insensitive() {
+        assert!(is_pubsub_control("subscribe"));
+        assert!(is_pubsub_control("PUNSUBSCRIBE"));
+        assert!(!is_pubsub_control("GET"));
+    }
+
+    #[test]
+    fn dropped_compat_subscriber_is_logged() {
+        use std::io::Write;
+        use std::sync::Mutex;
+
+        #[derive(Clone, Default)]
+        struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+        impl Write for LogBuffer {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (push_tx, push_rx) = broadcast::channel(4);
+        drop(push_rx);
+        let buffer = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer({
+                let buffer = buffer.clone();
+                move || buffer.clone()
+            })
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let delivered = broadcast_to_compat_clients(&push_tx, b"frame".to_vec(), "test_event");
+        drop(_guard);
+
+        assert!(!delivered);
+        let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.contains("test_event") && logs.contains("no active subscribers"),
+            "expected dropped compat frame debug log, got: {logs}"
+        );
+    }
+
+    #[tokio::test]
+    async fn outbound_forwarder_exits_after_close_with_live_pubsub_sender() {
+        use futures::StreamExt;
+
+        let (tx, rx) = mpsc::channel::<Message>(4);
+        let (sink_tx, mut sink_rx) = futures::channel::mpsc::unbounded::<Message>();
+        let handle = tokio::spawn(forward_ws_outbound(sink_tx, rx));
+        let _pubsub_tx = tx.clone();
+
+        tx.send(Message::Close(None)).await.unwrap();
+        let sent = sink_rx.next().await;
+        assert!(matches!(sent, Some(Message::Close(_))));
+
+        tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("outbound forwarder should exit after Close")
+            .expect("forwarder task panicked");
+    }
 }

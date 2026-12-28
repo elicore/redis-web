@@ -57,6 +57,15 @@
       "maximum": 65535,
       "default": 7379
     },
+    "transport_mode": {
+      "type": "string",
+      "description": "Selects which public surface Webdis exposes at startup.",
+      "enum": [
+        "rest",
+        "grpc"
+      ],
+      "default": "rest"
+    },
     "http_threads": {
       "type": "integer",
       "description": "HTTP concurrency setting used for Redis pool sizing and other HTTP-side capacity decisions.",
@@ -103,16 +112,31 @@
     },
     "acl": {
       "type": "array",
-      "description": "Ordered list of ACL rules evaluated from top to bottom.",
+      "description": "Ordered list of ACL rules evaluated from top to bottom. When present, clients must match at least one rule to be allowed; a matching rule allows commands unless disabled. Use a catch-all disabled [\"*\"] rule first, followed by explicit allow rules, for an allowlist.",
       "items": {
         "$ref": "#/$defs/aclRule"
       }
     },
     "http_max_request_size": {
       "type": "integer",
-      "description": "Maximum accepted HTTP request size in bytes.",
+      "description": "Maximum accepted HTTP request size in bytes. Also caps the raw WebSocket frame buffer and is the fallback for gRPC decoding limits.",
       "minimum": 1,
-      "default": 134217728
+      "default": 16777216
+    },
+    "http_request_timeout_sec": {
+      "type": "integer",
+      "description": "Maximum time in seconds for a request to produce a response before returning 408 Request Timeout.",
+      "minimum": 1,
+      "default": 30
+    },
+    "http_header_read_timeout_sec": {
+      "type": "integer",
+      "description": "Maximum time in seconds to read complete HTTP request headers before closing the connection.",
+      "minimum": 1,
+      "default": 10
+    },
+    "cors": {
+      "$ref": "#/$defs/corsConfig"
     },
     "default_root": {
       "type": "string",
@@ -135,12 +159,18 @@
         }
       },
       "additionalProperties": false
+    },
+    "compat_hiredis": {
+      "$ref": "#/$defs/compatHiredisConfig"
+    },
+    "grpc": {
+      "$ref": "#/$defs/grpcConfig"
     }
   },
   "$defs": {
     "aclRule": {
       "type": "object",
-      "description": "ACL rule that can allow or deny commands based on HTTP auth and/or IP address.",
+      "description": "ACL rule that allows commands for clients matching its HTTP auth and/or IP address, subject to its disabled/enabled command lists.",
       "additionalProperties": false,
       "properties": {
         "disabled": {
@@ -154,7 +184,7 @@
         },
         "enabled": {
           "type": "array",
-          "description": "Redis commands enabled despite previous disabled matches.",
+          "description": "Redis commands enabled for clients matching this rule; supersedes disabled entries in earlier or current matching rules.",
           "items": {
             "type": "string",
             "minLength": 1
@@ -167,18 +197,15 @@
         },
         "ip": {
           "type": "string",
-          "description": "IP address or CIDR range matched against the client."
+          "description": "IP address or CIDR range matched against the client. Invalid values are rejected at startup."
         }
       }
     },
     "sslConfig": {
       "type": "object",
-      "description": "Configuration for TLS connections to Redis.",
+      "description": "Configuration for TLS connections to Redis. Only `enabled` is supported: TLS uses the system trust store via native-tls. Custom CA bundles, client certificates, and SNI overrides are not implemented and are rejected at startup when non-empty.",
       "required": [
-        "enabled",
-        "ca_cert_bundle",
-        "client_cert",
-        "client_key"
+        "enabled"
       ],
       "additionalProperties": false,
       "properties": {
@@ -188,23 +215,119 @@
         },
         "ca_cert_bundle": {
           "type": "string",
-          "description": "Path to the CA certificate bundle used to validate Redis."
+          "description": "Not supported. Must be empty or omitted; non-empty values are rejected at startup."
         },
         "path_to_certs": {
           "type": "string",
-          "description": "Optional directory containing trusted CA certificates."
+          "description": "Not supported. Must be empty or omitted; non-empty values are rejected at startup."
         },
         "client_cert": {
           "type": "string",
-          "description": "Client certificate presented to Redis."
+          "description": "Not supported. Must be empty or omitted; non-empty values are rejected at startup."
         },
         "client_key": {
           "type": "string",
-          "description": "Private key corresponding to client_cert."
+          "description": "Not supported. Must be empty or omitted; non-empty values are rejected at startup."
         },
         "redis_sni": {
           "type": "string",
-          "description": "Override SNI hostname when negotiating TLS with Redis."
+          "description": "Not supported. Must be empty or omitted; non-empty values are rejected at startup."
+        }
+      }
+    },
+    "compatHiredisConfig": {
+      "type": "object",
+      "description": "Configuration for the opt-in hiredis-compatible session bridge endpoints.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable or disable the /__compat session bridge. Leave unset or false to keep the bridge inactive."
+        },
+        "path_prefix": {
+          "type": "string",
+          "default": "/__compat",
+          "description": "Path prefix for compat endpoints."
+        },
+        "session_ttl_sec": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 300,
+          "description": "Idle session expiration timeout in seconds."
+        },
+        "max_sessions": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1024,
+          "description": "Maximum number of active compat sessions."
+        },
+        "max_pipeline_commands": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 256,
+          "description": "Maximum commands accepted in one pipelined compat request."
+        },
+        "max_session_creates_per_minute": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 60,
+          "description": "Maximum compat session create attempts allowed per client IP in a rolling minute."
+        }
+      }
+    },
+    "corsConfig": {
+      "type": "object",
+      "description": "Cross-origin resource sharing policy. By default no Access-Control-Allow-Origin header is emitted and cross-origin state-changing commands are rejected unless they include the X-Requested-With header.",
+      "additionalProperties": false,
+      "properties": {
+        "allowed_origins": {
+          "type": "array",
+          "description": "Exact Origin values allowed to read responses (for example https://app.example.com). Use \"*\" only to opt into wildcard CORS explicitly.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": []
+        }
+      }
+    },
+    "grpcConfig": {
+      "type": "object",
+      "description": "Configuration for the gRPC transport when transport_mode is set to grpc.",
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "type": "string",
+          "default": "0.0.0.0",
+          "description": "Interface Webdis binds to for gRPC traffic."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 7379,
+          "description": "Port Webdis listens on for gRPC traffic."
+        },
+        "enable_health_service": {
+          "type": "boolean",
+          "default": true,
+          "description": "Expose the standard gRPC health service."
+        },
+        "enable_reflection": {
+          "type": "boolean",
+          "default": false,
+          "description": "Expose gRPC server reflection for debugging and tooling."
+        },
+        "max_decoding_message_size": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum accepted gRPC request size in bytes. Falls back to http_max_request_size when omitted."
+        },
+        "max_encoding_message_size": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum emitted gRPC response size in bytes."
         }
       }
     }

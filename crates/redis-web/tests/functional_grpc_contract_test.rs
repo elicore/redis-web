@@ -1,3 +1,5 @@
+#![cfg(feature = "grpc")]
+
 mod support;
 
 use base64::{engine::general_purpose, Engine as _};
@@ -11,6 +13,62 @@ use support::stub_executor::ScriptedStubExecutor;
 use tokio_stream::iter;
 use tonic::metadata::MetadataValue;
 use tonic::{Code, Request};
+
+#[tokio::test]
+async fn test_grpc_message_over_configured_limit_is_resource_exhausted() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let mut cfg = functional_config();
+    cfg.transport_mode = TransportMode::Grpc;
+    cfg.grpc.max_decoding_message_size = Some(1024);
+
+    let server = GrpcFunctionalServer::spawn(cfg, executor).await;
+    let mut client = RedisGatewayClient::connect(format!("http://{}", server.addr))
+        .await
+        .unwrap();
+
+    let error = client
+        .execute(proto::CommandRequest {
+            command: "SET".to_string(),
+            database: None,
+            args: vec![vec![b'x'; 4096]],
+        })
+        .await
+        .expect_err("message over gRPC limit should be rejected");
+    assert_eq!(error.code(), Code::ResourceExhausted);
+}
+
+#[tokio::test]
+async fn test_grpc_stream_message_over_configured_limit_is_resource_exhausted() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let mut cfg = functional_config();
+    cfg.transport_mode = TransportMode::Grpc;
+    cfg.grpc.max_decoding_message_size = Some(1024);
+
+    let server = GrpcFunctionalServer::spawn(cfg, executor).await;
+    let mut client = RedisGatewayClient::connect(format!("http://{}", server.addr))
+        .await
+        .unwrap();
+
+    let stream = iter(vec![proto::StreamCommandRequest {
+        correlation_id: "oversized".to_string(),
+        command: Some(proto::CommandRequest {
+            command: "SET".to_string(),
+            database: None,
+            args: vec![vec![b'x'; 4096]],
+        }),
+    }]);
+
+    let mut replies = client
+        .execute_stream(Request::new(stream))
+        .await
+        .unwrap()
+        .into_inner();
+    let error = replies
+        .message()
+        .await
+        .expect_err("stream message over gRPC limit should be rejected");
+    assert_eq!(error.code(), Code::ResourceExhausted);
+}
 
 #[tokio::test]
 async fn test_grpc_execute_and_binary_args() {
@@ -153,4 +211,31 @@ async fn test_grpc_acl_uses_authorization_metadata() {
     );
 
     client.execute(request).await.unwrap();
+}
+
+#[tokio::test]
+async fn test_grpc_ip_acl_matches_loopback_peer() {
+    let executor = Arc::new(ScriptedStubExecutor::new());
+    let mut cfg = functional_config();
+    cfg.transport_mode = TransportMode::Grpc;
+    cfg.acl = Some(vec![AclConfig {
+        http_basic_auth: None,
+        ip: Some("127.0.0.1".to_string()),
+        enabled: Some(vec!["*".to_string()]),
+        disabled: None,
+    }]);
+
+    let server = GrpcFunctionalServer::spawn(cfg, executor).await;
+    let mut client = RedisGatewayClient::connect(format!("http://{}", server.addr))
+        .await
+        .unwrap();
+
+    client
+        .execute(proto::CommandRequest {
+            command: "GET".to_string(),
+            database: None,
+            args: vec![b"hello".to_vec()],
+        })
+        .await
+        .unwrap();
 }

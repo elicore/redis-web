@@ -41,6 +41,18 @@ pub trait Backend: Send + Sync {
         self.connect(server_id, db)
     }
 
+    /// Returns a shared connection to one specific node of a server (cluster
+    /// fan-out / node targeting). Defaults to `connect_shared` for backends
+    /// that only expose one endpoint.
+    fn connect_node<'a>(
+        &'a self,
+        server_id: &'a str,
+        db: usize,
+        _node: &'a MasterNode,
+    ) -> BoxFut<'a, Result<Box<dyn Connection>, String>> {
+        self.connect_shared(server_id, db)
+    }
+
     /// Lists master nodes for a server (single entry for standalone servers).
     fn masters<'a>(&'a self, server_id: &'a str) -> BoxFut<'a, Result<Vec<MasterNode>, String>>;
 }

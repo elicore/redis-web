@@ -227,7 +227,16 @@ pub fn aim_at_nodes(master_labels: &[String], wanted: &[String]) -> Vec<Vec<usiz
     aimed
 }
 
-fn frame_pipeline(values: Vec<Value>, spec: &PipelineSpec) -> Result<Vec<Value>, ApiError> {
+fn frame_pipeline(
+    values: Vec<Value>,
+    spec: &PipelineSpec,
+    command_len: usize,
+) -> Result<Vec<Value>, ApiError> {
+    // redis-rs's atomic pipeline returns the inner command replies flattened
+    // from the EXEC array; the wire framing expects the single EXEC array.
+    if spec.atomic && values.len() == command_len && command_len != spec.offset + spec.count {
+        return Ok(vec![Value::Array(values)]);
+    }
     let expected_raw = spec.offset + spec.count;
     if values.len() == expected_raw {
         let framed: Vec<Value> = values.into_iter().skip(spec.offset).take(spec.count).collect();
@@ -293,7 +302,7 @@ async fn forward_values(
                 let cmd_index = if index < decoded.len() { index } else { 0 };
                 let mut conn = state
                     .backend
-                    .connect_shared(&server.id, req.db)
+                    .connect_node(&server.id, req.db, master)
                     .await
                     .map_err(ApiError::Upstream)?;
                 let value = conn
@@ -323,7 +332,7 @@ async fn forward_values(
             }
             let mut conn = state
                 .backend
-                .connect_shared(&server.id, req.db)
+                .connect_node(&server.id, req.db, &masters[master_index])
                 .await
                 .map_err(ApiError::Upstream)?;
             for &index in indexes {
@@ -359,13 +368,13 @@ async fn forward_values(
                     .pipeline(token, &who.name, &server.id, req.db, decoded, spec.atomic)
                     .await
                     .map_err(map_session_error)?;
-                frame_pipeline(raw, spec)?
+                frame_pipeline(raw, spec, decoded.len())?
             }
         };
         return Ok((values, Vec::new()));
     }
 
-    let node_label = if let Some(label) = &req.node {
+    let (node_label, node_target) = if let Some(label) = &req.node {
         let masters = state
             .backend
             .masters(&server.id)
@@ -374,16 +383,27 @@ async fn forward_values(
         if !masters.is_empty() && !masters.iter().any(|master| master.label == *label) {
             return Err(ApiError::BadRequest(format!("unknown node '{label}'")));
         }
-        Some(label.clone())
+        let target = masters
+            .iter()
+            .find(|master| master.label == *label)
+            .cloned();
+        (Some(label.clone()), target)
     } else {
-        None
+        (None, None)
     };
 
-    let mut conn = state
-        .backend
-        .connect_shared(&server.id, req.db)
-        .await
-        .map_err(ApiError::Upstream)?;
+    let mut conn = match &node_target {
+        Some(node) => state
+            .backend
+            .connect_node(&server.id, req.db, node)
+            .await
+            .map_err(ApiError::Upstream)?,
+        None => state
+            .backend
+            .connect_shared(&server.id, req.db)
+            .await
+            .map_err(ApiError::Upstream)?,
+    };
     let values = match &req.pipeline {
         None => {
             let value = conn
@@ -397,9 +417,49 @@ async fn forward_values(
                 .pipeline(decoded, spec.atomic)
                 .await
                 .map_err(ApiError::Upstream)?;
-            frame_pipeline(raw, spec)?
+            frame_pipeline(raw, spec, decoded.len())?
         }
     };
     let nodes = node_label.map(|label| vec![label]).unwrap_or_default();
     Ok((values, nodes))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bulk(s: &str) -> Value {
+        Value::BulkString(s.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn atomic_framing_wraps_flattened_inner_replies() {
+        let spec = PipelineSpec::for_pipeline(2, true);
+        let framed = frame_pipeline(vec![Value::Okay, bulk("v")], &spec, 2).unwrap();
+        assert_eq!(framed.len(), 1);
+        assert_eq!(framed[0], Value::Array(vec![Value::Okay, bulk("v")]));
+    }
+
+    #[test]
+    fn atomic_framing_extracts_exec_array_from_raw_replies() {
+        let spec = PipelineSpec::for_pipeline(2, true);
+        let raw = vec![
+            Value::Okay,
+            Value::SimpleString("QUEUED".into()),
+            Value::SimpleString("QUEUED".into()),
+            Value::Array(vec![Value::Okay, bulk("v")]),
+        ];
+        let framed = frame_pipeline(raw, &spec, 2).unwrap();
+        assert_eq!(framed.len(), 1);
+        assert_eq!(framed[0], Value::Array(vec![Value::Okay, bulk("v")]));
+    }
+
+    #[test]
+    fn non_atomic_framing_requires_offset_plus_count() {
+        let spec = PipelineSpec::for_pipeline(2, false);
+        assert!(frame_pipeline(vec![bulk("a")], &spec, 2).is_err());
+        let framed = frame_pipeline(vec![bulk("a"), bulk("b")], &spec, 2).unwrap();
+        assert_eq!(framed.len(), 2);
+    }
 }

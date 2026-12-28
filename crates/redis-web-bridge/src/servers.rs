@@ -543,6 +543,23 @@ impl Backend for RedisBackend {
         })
     }
 
+    fn connect_node<'a>(
+        &'a self,
+        server_id: &'a str,
+        db: usize,
+        node: &'a MasterNode,
+    ) -> BoxFut<'a, Result<Box<dyn Connection>, String>> {
+        Box::pin(async move {
+            let mut entry = self
+                .servers
+                .get(server_id)
+                .ok_or_else(|| format!("unknown server '{server_id}'"))?;
+            entry.host = node.host.clone();
+            entry.port = node.port;
+            connect_entry_direct(&entry, db).await
+        })
+    }
+
     fn masters<'a>(&'a self, server_id: &'a str) -> BoxFut<'a, Result<Vec<MasterNode>, String>> {
         Box::pin(async move {
             let entry = self

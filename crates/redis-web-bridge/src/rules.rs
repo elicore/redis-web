@@ -24,6 +24,11 @@ impl ServerRule {
         if target.is_empty() {
             return Err(format!("invalid server rule '{text}'"));
         }
+        if let Some(id) = target.strip_prefix("id:") {
+            if id.trim().is_empty() {
+                return Err(format!("invalid server rule '{text}': empty id"));
+            }
+        }
         Ok(Self {
             target: target.to_string(),
             read_only,
@@ -162,6 +167,29 @@ mod tests {
         assert!(by_id.matches(&server("srv-2", "whatever")));
         assert!(ServerRule::parse("").is_err());
         assert!(ServerRule::parse(":ro").is_err());
+        assert!(ServerRule::parse("id:").is_err());
+        assert!(ServerRule::parse("id:  :ro").is_err());
+    }
+
+    #[test]
+    fn glob_matches_prefix_and_suffix() {
+        let prefix = ServerRule::parse("prod-*").unwrap();
+        assert!(prefix.matches(&server("1", "prod-")));
+        assert!(!prefix.matches(&server("1", "myprod-1")));
+        let suffix = ServerRule::parse("*-cache").unwrap();
+        assert!(suffix.matches(&server("1", "a-cache")));
+        assert!(!suffix.matches(&server("1", "a-cache-x")));
+        let middle = ServerRule::parse("prod-*-eu").unwrap();
+        assert!(middle.matches(&server("1", "prod-web-eu")));
+        assert!(!middle.matches(&server("1", "prod-web-us")));
+    }
+
+    #[test]
+    fn unmatched_rules_are_invisible_and_not_writable() {
+        let who = account(BridgeRole::Full, Some(vec!["prod-*"]));
+        let dev = server("9", "dev");
+        assert!(!visible(&who, &dev));
+        assert!(is_read_only_on(&who, &dev));
     }
 
     #[test]

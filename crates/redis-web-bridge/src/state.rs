@@ -56,6 +56,7 @@ impl AppState {
         dir.ensure()?;
         let base_path = normalize_base_path(&opts.base_path)?;
         let accounts = Arc::new(Accounts::open(&dir)?);
+        let audit = Arc::new(Audit::open(&dir, opts.audit_log));
         let auth = Arc::new(AuthService::open(
             &dir,
             AuthOptions {
@@ -65,10 +66,11 @@ impl AppState {
                 trusted_proxy: opts.trusted_proxy.clone(),
                 signup: opts.signup,
             },
+            accounts.clone(),
+            audit.clone(),
         )?);
         let servers = Arc::new(ServerRegistry::open(&dir)?);
         let backend = build_backend(servers.clone());
-        let audit = Arc::new(Audit::open(&dir, opts.audit_log));
         Ok(Self {
             dir: Arc::new(dir),
             accounts,

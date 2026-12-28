@@ -94,7 +94,10 @@ mod tests {
         assert_ne!(encrypted, "hunter2");
         assert_eq!(store.decrypt(&encrypted).unwrap(), "hunter2");
         let encrypted_again = store.encrypt("hunter2").unwrap();
-        assert_ne!(encrypted, encrypted_again, "nonce must differ per encryption");
+        assert_ne!(
+            encrypted, encrypted_again,
+            "nonce must differ per encryption"
+        );
     }
 
     #[test]
@@ -123,7 +126,9 @@ mod tests {
         let layout = ConfigDir::at(dir.path());
         layout.ensure().unwrap();
         std::fs::write(layout.master_key_path(), b"short").unwrap();
-        let error = SecretStore::open(&layout).err().expect("corrupt key must fail");
+        let error = SecretStore::open(&layout)
+            .err()
+            .expect("corrupt key must fail");
         assert!(error.contains("corrupt"));
         assert_eq!(std::fs::read(layout.master_key_path()).unwrap(), b"short");
     }

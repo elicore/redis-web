@@ -80,7 +80,10 @@ impl Acl {
         match Self::try_new(config) {
             Ok(acl) => acl,
             Err(error) => {
-                tracing::error!("Invalid ACL configuration: {}; denying all commands", error.0);
+                tracing::error!(
+                    "Invalid ACL configuration: {}; denying all commands",
+                    error.0
+                );
                 Self {
                     rules: Vec::new(),
                     deny_all: true,
@@ -196,13 +199,7 @@ mod tests {
 
     #[test]
     fn unconditional_disable_rule_keeps_other_commands_allowed() {
-        let acl = Acl::try_new(Some(vec![config(
-            None,
-            None,
-            None,
-            Some(&["DEBUG"]),
-        )]))
-        .unwrap();
+        let acl = Acl::try_new(Some(vec![config(None, None, None, Some(&["DEBUG"]))])).unwrap();
         assert!(!acl.check(ip(1), "DEBUG", None));
         assert!(acl.check(ip(1), "GET", None));
     }
@@ -222,13 +219,8 @@ mod tests {
 
     #[test]
     fn auth_only_rule_rejects_anonymous_and_wrong_password() {
-        let acl = Acl::try_new(Some(vec![config(
-            None,
-            Some("u:p"),
-            Some(&["GET"]),
-            None,
-        )]))
-        .unwrap();
+        let acl =
+            Acl::try_new(Some(vec![config(None, Some("u:p"), Some(&["GET"]), None)])).unwrap();
         assert!(!acl.check(ip(1), "GET", None));
         assert!(!acl.check(ip(1), "GET", Some(&basic("u:bad"))));
         assert!(acl.check(ip(1), "GET", Some(&basic("u:p"))));

@@ -25,12 +25,38 @@ pub enum ApiError {
 }
 
 impl ApiError {
-    fn parts(&self) -> (StatusCode, &'static str, String, Option<String>, Option<&'static str>) {
+    fn parts(
+        &self,
+    ) -> (
+        StatusCode,
+        &'static str,
+        String,
+        Option<String>,
+        Option<&'static str>,
+    ) {
         match self {
-            ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", String::new(), None, None),
+            ApiError::Unauthorized => (
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                String::new(),
+                None,
+                None,
+            ),
             ApiError::Forbidden(m) => (StatusCode::FORBIDDEN, "forbidden", m.clone(), None, None),
-            ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, "bad_request", m.clone(), None, None),
-            ApiError::UnknownServer(m) => (StatusCode::NOT_FOUND, "unknown_server", m.clone(), None, None),
+            ApiError::BadRequest(m) => (
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                m.clone(),
+                None,
+                None,
+            ),
+            ApiError::UnknownServer(m) => (
+                StatusCode::NOT_FOUND,
+                "unknown_server",
+                m.clone(),
+                None,
+                None,
+            ),
             ApiError::ConfirmationRequired { kind, strictness } => (
                 StatusCode::PRECONDITION_REQUIRED,
                 "confirmation_required",
@@ -43,12 +69,19 @@ impl ApiError {
             ApiError::TooManyAttempts => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "too_many_attempts",
-                "too many failed attempts from this address; try again in a quarter of an hour".to_string(),
+                "too many failed attempts from this address; try again in a quarter of an hour"
+                    .to_string(),
                 None,
                 None,
             ),
             ApiError::Upstream(m) => (StatusCode::BAD_GATEWAY, "upstream", m.clone(), None, None),
-            ApiError::PayloadTooLarge(m) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large", m.clone(), None, None),
+            ApiError::PayloadTooLarge(m) => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                m.clone(),
+                None,
+                None,
+            ),
         }
     }
 
@@ -114,7 +147,10 @@ mod tests {
         assert_status(ApiError::NotFound("x".into()), StatusCode::NOT_FOUND);
         assert_status(ApiError::TooManyAttempts, StatusCode::TOO_MANY_REQUESTS);
         assert_status(ApiError::Upstream("x".into()), StatusCode::BAD_GATEWAY);
-        assert_status(ApiError::PayloadTooLarge("x".into()), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_status(
+            ApiError::PayloadTooLarge("x".into()),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        );
     }
 
     #[test]

@@ -77,7 +77,10 @@ impl Sessions {
     }
 
     fn check_limits(guard: &HashMap<String, Entry>, account: &str) -> Result<(), SessionsError> {
-        let mine = guard.values().filter(|entry| entry.account == account).count();
+        let mine = guard
+            .values()
+            .filter(|entry| entry.account == account)
+            .count();
         Self::check_counts(guard.len(), mine)
     }
 
@@ -138,6 +141,10 @@ impl Sessions {
         self.entries.lock().await.len()
     }
 
+    pub async fn is_empty(&self) -> bool {
+        self.entries.lock().await.is_empty()
+    }
+
     async fn connection(
         &self,
         token: &str,
@@ -188,7 +195,10 @@ impl Sessions {
             .await
             .ok_or(SessionRunError::Unknown)?;
         let mut guard = conn.lock().await;
-        guard.pipeline(cmds, atomic).await.map_err(SessionRunError::Upstream)
+        guard
+            .pipeline(cmds, atomic)
+            .await
+            .map_err(SessionRunError::Upstream)
     }
 }
 
@@ -197,8 +207,10 @@ mod tests {
     use super::*;
     use crate::backend::BoxFut;
 
+    type Calls = Arc<std::sync::Mutex<Vec<Vec<String>>>>;
+
     struct EchoConnection {
-        calls: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+        calls: Calls,
     }
 
     impl Connection for EchoConnection {
@@ -229,7 +241,7 @@ mod tests {
         }
     }
 
-    fn echo_conn() -> (Box<dyn Connection>, Arc<std::sync::Mutex<Vec<Vec<String>>>>) {
+    fn echo_conn() -> (Box<dyn Connection>, Calls) {
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         (
             Box::new(EchoConnection {
@@ -322,18 +334,20 @@ mod tests {
     async fn exec_and_pipeline_check_owner_server_and_db() {
         let sessions = Sessions::new();
         let (conn, calls) = echo_conn();
-        let token = sessions
-            .open("alice", "s1", 2, conn)
-            .await
-            .unwrap();
+        let token = sessions.open("alice", "s1", 2, conn).await.unwrap();
         let args = vec![b"GET".to_vec(), b"k".to_vec()];
         assert_eq!(
             sessions.exec(&token, "alice", "s1", 2, &args).await,
             Ok(Value::Okay)
         );
-        let cmds = vec![args.clone(), vec![b"SET".to_vec(), b"k".to_vec(), b"v".to_vec()]];
+        let cmds = vec![
+            args.clone(),
+            vec![b"SET".to_vec(), b"k".to_vec(), b"v".to_vec()],
+        ];
         assert_eq!(
-            sessions.pipeline(&token, "alice", "s1", 2, &cmds, false).await,
+            sessions
+                .pipeline(&token, "alice", "s1", 2, &cmds, false)
+                .await,
             Ok(vec![Value::Okay, Value::Okay])
         );
         assert_eq!(calls.lock().unwrap().len(), 3);
@@ -362,7 +376,9 @@ mod tests {
         let token = sessions.open("alice", "s1", 0, conn).await.unwrap();
         tokio::time::sleep(Duration::from_millis(60)).await;
         assert_eq!(
-            sessions.exec(&token, "alice", "s1", 0, &[b"PING".to_vec()]).await,
+            sessions
+                .exec(&token, "alice", "s1", 0, &[b"PING".to_vec()])
+                .await,
             Err(SessionRunError::Unknown)
         );
         assert_eq!(sessions.len().await, 0);

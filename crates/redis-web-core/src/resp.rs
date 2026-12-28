@@ -103,7 +103,11 @@ pub fn encode_value(value: &Value, out: &mut Vec<u8>) -> Result<(), RespError> {
                 redis::VerbatimFormat::Text => "txt",
                 redis::VerbatimFormat::Markdown => "mkd",
                 redis::VerbatimFormat::Unknown(other) => other.as_str(),
-                _ => return Err(RespError::TooLarge("unsupported verbatim format".to_string())),
+                _ => {
+                    return Err(RespError::TooLarge(
+                        "unsupported verbatim format".to_string(),
+                    ))
+                }
             };
             line(out, b'=', &(tag.len() + 1 + text.len()).to_string());
             out.extend_from_slice(tag.as_bytes());
@@ -180,12 +184,7 @@ pub fn parse_command_with_limit(
     buffer: &[u8],
     max_bulk_len: usize,
 ) -> Result<Option<(Vec<Vec<u8>>, usize)>, RespError> {
-    parse_command_impl(
-        buffer,
-        max_bulk_len,
-        MAX_COMMAND_ARGS,
-        MAX_HEADER_LINE,
-    )
+    parse_command_impl(buffer, max_bulk_len, MAX_COMMAND_ARGS, MAX_HEADER_LINE)
 }
 
 fn parse_number_line<'a>(
@@ -366,7 +365,10 @@ mod tests {
             parse_command(b"*1\r\n$-4\r\n"),
             Err(RespError::InvalidFormat)
         ));
-        assert!(matches!(parse_command(b"*0\r\n"), Err(RespError::InvalidFormat)));
+        assert!(matches!(
+            parse_command(b"*0\r\n"),
+            Err(RespError::InvalidFormat)
+        ));
         assert!(matches!(
             parse_command(b"*1\r\n$999999999999999999999999\r\n"),
             Err(RespError::InvalidFormat)
@@ -376,13 +378,18 @@ mod tests {
     #[test]
     fn missing_crlf_after_bulk_is_invalid() {
         let input = b"*1\r\n$3\r\nGETXX";
-        assert!(matches!(parse_command(input), Err(RespError::InvalidFormat)));
+        assert!(matches!(
+            parse_command(input),
+            Err(RespError::InvalidFormat)
+        ));
     }
 
     #[test]
     fn truncated_frames_report_incomplete() {
         assert!(parse_command(b"*2\r\n$3\r\nGE").unwrap().is_none());
-        assert!(parse_command(b"*2\r\n$3\r\nGET\r\n$4\r\n").unwrap().is_none());
+        assert!(parse_command(b"*2\r\n$3\r\nGET\r\n$4\r\n")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

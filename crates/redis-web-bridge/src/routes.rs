@@ -6,9 +6,7 @@
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::wire::BRIDGE_MAX_REQUEST_BYTES;
-use crate::{
-    auth_routes, exec_routes, health, policy_routes, server_routes, session_routes,
-};
+use crate::{auth_routes, exec_routes, health, policy_routes, server_routes, session_routes};
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, patch, post};
 use axum::Router;
@@ -47,10 +45,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             &at("/v1/account/tokens/{token}"),
             delete(auth_routes::revoke_own_token),
         )
-        .route(
-            &at("/v1/admin/accounts"),
-            get(auth_routes::list_accounts),
-        )
+        .route(&at("/v1/admin/accounts"), get(auth_routes::list_accounts))
         .route(
             &at("/v1/admin/accounts/{name}"),
             patch(auth_routes::update_account).delete(auth_routes::delete_account),

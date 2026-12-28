@@ -120,7 +120,10 @@ impl Unlocks {
         self.windows
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert((account.to_string(), server_id.to_string()), Instant::now() + window);
+            .insert(
+                (account.to_string(), server_id.to_string()),
+                Instant::now() + window,
+            );
         window
     }
 
@@ -316,7 +319,13 @@ fn is_destructive_debug(sub: &str) -> bool {
 fn is_destructive_cluster(sub: &str) -> bool {
     matches!(
         sub.to_ascii_uppercase().as_str(),
-        "RESET" | "FORGET" | "FAILOVER" | "FLUSHSLOTS" | "DELSLOTS" | "BUMPEPOCH" | "SET-CONFIG-EPOCH"
+        "RESET"
+            | "FORGET"
+            | "FAILOVER"
+            | "FLUSHSLOTS"
+            | "DELSLOTS"
+            | "BUMPEPOCH"
+            | "SET-CONFIG-EPOCH"
     )
 }
 
@@ -392,7 +401,9 @@ pub fn is_write_command(cmd_name: &str, args: &[impl AsRef<str>]) -> bool {
 
 /// Compose the final confirmation strictness for a server.
 pub fn confirm_strictness(server: &ServerEntry, kind: &DangerKind) -> ConfirmStrictness {
-    if server.is_high_risk_tag() && (kind.is_destructive() || matches!(kind, DangerKind::WriteLocked)) {
+    if server.is_high_risk_tag()
+        && (kind.is_destructive() || matches!(kind, DangerKind::WriteLocked))
+    {
         ConfirmStrictness::TypeName
     } else {
         ConfirmStrictness::Click
@@ -513,9 +524,28 @@ fn is_keyspace_read(name: &str) -> bool {
 fn is_server_read(name: &str) -> bool {
     matches!(
         name,
-        "AUTH" | "HELLO" | "PING" | "ECHO" | "SELECT" | "RESET" | "QUIT" | "TIME" | "LASTSAVE"
-            | "INFO" | "COMMAND" | "DBSIZE" | "WAIT" | "ASKING" | "READONLY" | "READWRITE" | "ROLE"
-            | "MULTI" | "EXEC" | "DISCARD" | "WATCH" | "UNWATCH"
+        "AUTH"
+            | "HELLO"
+            | "PING"
+            | "ECHO"
+            | "SELECT"
+            | "RESET"
+            | "QUIT"
+            | "TIME"
+            | "LASTSAVE"
+            | "INFO"
+            | "COMMAND"
+            | "DBSIZE"
+            | "WAIT"
+            | "ASKING"
+            | "READONLY"
+            | "READWRITE"
+            | "ROLE"
+            | "MULTI"
+            | "EXEC"
+            | "DISCARD"
+            | "WATCH"
+            | "UNWATCH"
     )
 }
 
@@ -526,21 +556,51 @@ fn is_container_read(name: &str, sub: &str) -> bool {
             | ("MEMORY", "USAGE")
             | ("XINFO", "CONSUMERS" | "GROUPS" | "STREAM")
             | ("CONFIG", "GET")
-            | ("CLIENT", "ID" | "INFO" | "LIST" | "GETNAME" | "SETNAME" | "SETINFO" | "NO-EVICT" | "NO-TOUCH")
+            | (
+                "CLIENT",
+                "ID" | "INFO"
+                    | "LIST"
+                    | "GETNAME"
+                    | "SETNAME"
+                    | "SETINFO"
+                    | "NO-EVICT"
+                    | "NO-TOUCH"
+            )
             | ("MEMORY", "DOCTOR" | "STATS" | "MALLOC-STATS")
             | ("SLOWLOG", "GET" | "LEN" | "HELP")
             | ("COMMANDLOG", "GET" | "LEN" | "HELP")
-            | ("LATENCY", "LATEST" | "HISTORY" | "DOCTOR" | "GRAPH" | "HELP")
-            | ("ACL", "WHOAMI" | "CAT" | "LIST" | "USERS" | "GETUSER" | "DRYRUN" | "HELP" | "LOG")
-            | ("CLUSTER", "INFO" | "MYID" | "NODES" | "SHARDS" | "SLOTS" | "LINKS" | "SLAVES" | "REPLICAS")
-            | ("CLUSTER", "COUNTKEYSINSLOT" | "GETKEYSINSLOT" | "KEYSLOT" | "COUNT-FAILURE-REPORTS")
+            | (
+                "LATENCY",
+                "LATEST" | "HISTORY" | "DOCTOR" | "GRAPH" | "HELP"
+            )
+            | (
+                "ACL",
+                "WHOAMI" | "CAT" | "LIST" | "USERS" | "GETUSER" | "DRYRUN" | "HELP" | "LOG"
+            )
+            | (
+                "CLUSTER",
+                "INFO" | "MYID" | "NODES" | "SHARDS" | "SLOTS" | "LINKS" | "SLAVES" | "REPLICAS"
+            )
+            | (
+                "CLUSTER",
+                "COUNTKEYSINSLOT" | "GETKEYSINSLOT" | "KEYSLOT" | "COUNT-FAILURE-REPORTS"
+            )
             | ("FUNCTION", "LIST" | "DUMP" | "STATS" | "HELP")
             | ("MODULE", "LIST" | "HELP")
             | ("HOTKEYS", "GET")
-            | ("SENTINEL", "MASTERS" | "MASTER" | "SENTINELS" | "REPLICAS" | "SLAVES" | "CKQUORUM")
-            | ("SENTINEL", "GET-MASTER-ADDR-BY-NAME" | "IS-MASTER-DOWN-BY-ADDR" | "INFO-CACHE" | "HELP")
+            | (
+                "SENTINEL",
+                "MASTERS" | "MASTER" | "SENTINELS" | "REPLICAS" | "SLAVES" | "CKQUORUM"
+            )
+            | (
+                "SENTINEL",
+                "GET-MASTER-ADDR-BY-NAME" | "IS-MASTER-DOWN-BY-ADDR" | "INFO-CACHE" | "HELP"
+            )
             | ("SCRIPT", "EXISTS" | "SHOW" | "HELP")
-            | ("PUBSUB", "CHANNELS" | "NUMSUB" | "NUMPAT" | "SHARDCHANNELS" | "SHARDNUMSUB")
+            | (
+                "PUBSUB",
+                "CHANNELS" | "NUMSUB" | "NUMPAT" | "SHARDCHANNELS" | "SHARDNUMSUB"
+            )
             | ("OBJECT", "HELP")
             | ("XGROUP", "HELP")
     )
@@ -549,19 +609,71 @@ fn is_container_read(name: &str, sub: &str) -> bool {
 fn is_module_read(name: &str) -> bool {
     matches!(
         name,
-        "JSON.GET" | "JSON.MGET" | "JSON.TYPE" | "JSON.STRLEN" | "JSON.ARRLEN" | "JSON.ARRINDEX"
-            | "JSON.OBJLEN" | "JSON.OBJKEYS" | "JSON.RESP" | "JSON.DEBUG"
-            | "TS.GET" | "TS.MGET" | "TS.INFO" | "TS.RANGE" | "TS.REVRANGE" | "TS.MRANGE" | "TS.MREVRANGE"
+        "JSON.GET"
+            | "JSON.MGET"
+            | "JSON.TYPE"
+            | "JSON.STRLEN"
+            | "JSON.ARRLEN"
+            | "JSON.ARRINDEX"
+            | "JSON.OBJLEN"
+            | "JSON.OBJKEYS"
+            | "JSON.RESP"
+            | "JSON.DEBUG"
+            | "TS.GET"
+            | "TS.MGET"
+            | "TS.INFO"
+            | "TS.RANGE"
+            | "TS.REVRANGE"
+            | "TS.MRANGE"
+            | "TS.MREVRANGE"
             | "TS.QUERYINDEX"
-            | "FT.SEARCH" | "FT.AGGREGATE" | "FT.INFO" | "FT.EXPLAIN" | "FT.EXPLAINCLI" | "FT._LIST"
-            | "FT.PROFILE" | "FT.SPELLCHECK" | "FT.SUGLEN" | "FT.SUGGET" | "FT.TAGVALS" | "FT.CURSOR"
-            | "BF.EXISTS" | "BF.MEXISTS" | "BF.INFO" | "BF.CARD" | "BF.SCANDUMP"
-            | "CF.EXISTS" | "CF.MEXISTS" | "CF.COUNT" | "CF.INFO" | "CF.SCANDUMP"
-            | "CMS.QUERY" | "CMS.INFO"
-            | "TOPK.QUERY" | "TOPK.COUNT" | "TOPK.LIST" | "TOPK.INFO"
-            | "TDIGEST.RANK" | "TDIGEST.REVRANK" | "TDIGEST.QUANTILE" | "TDIGEST.CDF" | "TDIGEST.INFO"
-            | "TDIGEST.MIN" | "TDIGEST.MAX" | "TDIGEST.TRIMMED_MEAN" | "TDIGEST.BYRANK" | "TDIGEST.BYREVRANK"
-            | "VSIM" | "VEMB" | "VCARD" | "VDIM" | "VINFO" | "VLINKS" | "VGETATTR" | "VRANDMEMBER" | "VISMEMBER"
+            | "FT.SEARCH"
+            | "FT.AGGREGATE"
+            | "FT.INFO"
+            | "FT.EXPLAIN"
+            | "FT.EXPLAINCLI"
+            | "FT._LIST"
+            | "FT.PROFILE"
+            | "FT.SPELLCHECK"
+            | "FT.SUGLEN"
+            | "FT.SUGGET"
+            | "FT.TAGVALS"
+            | "FT.CURSOR"
+            | "BF.EXISTS"
+            | "BF.MEXISTS"
+            | "BF.INFO"
+            | "BF.CARD"
+            | "BF.SCANDUMP"
+            | "CF.EXISTS"
+            | "CF.MEXISTS"
+            | "CF.COUNT"
+            | "CF.INFO"
+            | "CF.SCANDUMP"
+            | "CMS.QUERY"
+            | "CMS.INFO"
+            | "TOPK.QUERY"
+            | "TOPK.COUNT"
+            | "TOPK.LIST"
+            | "TOPK.INFO"
+            | "TDIGEST.RANK"
+            | "TDIGEST.REVRANK"
+            | "TDIGEST.QUANTILE"
+            | "TDIGEST.CDF"
+            | "TDIGEST.INFO"
+            | "TDIGEST.MIN"
+            | "TDIGEST.MAX"
+            | "TDIGEST.TRIMMED_MEAN"
+            | "TDIGEST.BYRANK"
+            | "TDIGEST.BYREVRANK"
+            | "VSIM"
+            | "VEMB"
+            | "VCARD"
+            | "VDIM"
+            | "VINFO"
+            | "VLINKS"
+            | "VGETATTR"
+            | "VRANDMEMBER"
+            | "VISMEMBER"
     )
 }
 
@@ -576,7 +688,9 @@ pub fn is_read_only_command(name: &str, args: &[&str]) -> bool {
     };
     let sub = sub.to_ascii_uppercase();
     if name == "ACL" && sub == "LOG" {
-        return !args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("RESET"));
+        return !args
+            .get(1)
+            .is_some_and(|word| word.eq_ignore_ascii_case("RESET"));
     }
     is_container_read(&name, &sub)
 }
@@ -595,7 +709,10 @@ pub fn reveals_secrets(name: &str, args: &[&str]) -> bool {
     let Some(sub) = args.first() else {
         return false;
     };
-    match (name.to_ascii_uppercase().as_str(), sub.to_ascii_uppercase().as_str()) {
+    match (
+        name.to_ascii_uppercase().as_str(),
+        sub.to_ascii_uppercase().as_str(),
+    ) {
         ("CONFIG", "GET") => args[1..].iter().any(|pattern| {
             SECRET_CONFIG
                 .iter()
@@ -691,15 +808,48 @@ mod tests {
     fn holds_connection_covers_connection_state_commands() {
         for name in CONNECTION_STATE {
             assert!(holds_connection(&args(&[name])), "{name}");
-            assert!(holds_connection(&args(&[&name.to_ascii_lowercase()])), "{name}");
+            assert!(
+                holds_connection(&args(&[&name.to_ascii_lowercase()])),
+                "{name}"
+            );
         }
         // all 33 names
         assert_eq!(CONNECTION_STATE.len(), 33);
-        for name in ["AUTH", "HELLO", "SELECT", "RESET", "QUIT", "READONLY", "READWRITE", "ASKING",
-            "MULTI", "EXEC", "DISCARD", "WATCH", "UNWATCH", "WAIT", "WAITAOF", "BLPOP", "BRPOP",
-            "BRPOPLPUSH", "BLMOVE", "BLMPOP", "BZPOPMIN", "BZPOPMAX", "BZMPOP", "MONITOR",
-            "SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE", "UNSUBSCRIBE", "PUNSUBSCRIBE", "SUNSUBSCRIBE",
-            "SYNC", "PSYNC", "DEBUG"] {
+        for name in [
+            "AUTH",
+            "HELLO",
+            "SELECT",
+            "RESET",
+            "QUIT",
+            "READONLY",
+            "READWRITE",
+            "ASKING",
+            "MULTI",
+            "EXEC",
+            "DISCARD",
+            "WATCH",
+            "UNWATCH",
+            "WAIT",
+            "WAITAOF",
+            "BLPOP",
+            "BRPOP",
+            "BRPOPLPUSH",
+            "BLMOVE",
+            "BLMPOP",
+            "BZPOPMIN",
+            "BZPOPMAX",
+            "BZMPOP",
+            "MONITOR",
+            "SUBSCRIBE",
+            "PSUBSCRIBE",
+            "SSUBSCRIBE",
+            "UNSUBSCRIBE",
+            "PUNSUBSCRIBE",
+            "SUNSUBSCRIBE",
+            "SYNC",
+            "PSYNC",
+            "DEBUG",
+        ] {
             assert!(CONNECTION_STATE.contains(&name), "{name}");
         }
     }
@@ -708,7 +858,10 @@ mod tests {
     fn holds_connection_judges_client_subcommands() {
         for sub in CLIENT_STATE {
             assert!(holds_connection(&args(&["CLIENT", sub])), "{sub}");
-            assert!(holds_connection(&args(&["client", &sub.to_ascii_lowercase()])), "{sub}");
+            assert!(
+                holds_connection(&args(&["client", &sub.to_ascii_lowercase()])),
+                "{sub}"
+            );
         }
         for sub in ["LIST", "ID", "GETNAME", "INFO", "KILL"] {
             assert!(!holds_connection(&args(&["CLIENT", sub])), "{sub}");
@@ -717,10 +870,26 @@ mod tests {
 
     #[test]
     fn holds_connection_judges_xread_block_before_streams_only() {
-        assert!(holds_connection(&args(&["XREAD", "BLOCK", "1000", "STREAMS", "s", "$"])));
-        assert!(holds_connection(&args(&["xreadgroup", "GROUP", "g", "c", "block", "0", "STREAMS", "s", ">"])));
-        assert!(!holds_connection(&args(&["XREAD", "STREAMS", "s", "BLOCK"])));
-        assert!(!holds_connection(&args(&["XREAD", "COUNT", "1", "STREAMS", "BLOCK", "$"])));
+        assert!(holds_connection(&args(&[
+            "XREAD", "BLOCK", "1000", "STREAMS", "s", "$"
+        ])));
+        assert!(holds_connection(&args(&[
+            "xreadgroup",
+            "GROUP",
+            "g",
+            "c",
+            "block",
+            "0",
+            "STREAMS",
+            "s",
+            ">"
+        ])));
+        assert!(!holds_connection(&args(&[
+            "XREAD", "STREAMS", "s", "BLOCK"
+        ])));
+        assert!(!holds_connection(&args(&[
+            "XREAD", "COUNT", "1", "STREAMS", "BLOCK", "$"
+        ])));
         assert!(!holds_connection(&args(&["XREAD", "STREAMS", "s", "$"])));
     }
 
@@ -735,34 +904,94 @@ mod tests {
 
     #[test]
     fn danger_classification_table() {
-        assert_eq!(classify_dangerous("FLUSHALL", &[]), Some(DangerKind::FlushAll));
-        assert_eq!(classify_dangerous("flushdb", &[]), Some(DangerKind::FlushDb));
-        assert_eq!(classify_dangerous("SHUTDOWN", &[]), Some(DangerKind::Shutdown));
+        assert_eq!(
+            classify_dangerous("FLUSHALL", &[]),
+            Some(DangerKind::FlushAll)
+        );
+        assert_eq!(
+            classify_dangerous("flushdb", &[]),
+            Some(DangerKind::FlushDb)
+        );
+        assert_eq!(
+            classify_dangerous("SHUTDOWN", &[]),
+            Some(DangerKind::Shutdown)
+        );
         for command in ["REPLICAOF", "slaveof", "FAILOVER"] {
-            assert_eq!(classify_dangerous(command, &[]), Some(DangerKind::Replication));
+            assert_eq!(
+                classify_dangerous(command, &[]),
+                Some(DangerKind::Replication)
+            );
         }
-        assert_eq!(classify_dangerous("CONFIG", &strings(&["SET", "maxmemory", "0"])), Some(DangerKind::ConfigSet));
+        assert_eq!(
+            classify_dangerous("CONFIG", &strings(&["SET", "maxmemory", "0"])),
+            Some(DangerKind::ConfigSet)
+        );
         assert_eq!(classify_dangerous("CONFIG", &strings(&["GET", "*"])), None);
-        assert_eq!(classify_dangerous("CONFIG", &strings(&["RESETSTAT"])), Some(DangerKind::ConfigResetStat));
-        assert_eq!(classify_dangerous("CONFIG", &strings(&["REWRITE"])), Some(DangerKind::ConfigRewrite));
-        assert_eq!(classify_dangerous("SCRIPT", &strings(&["FLUSH"])), Some(DangerKind::ScriptFlush));
-        assert_eq!(classify_dangerous("function", &strings(&["delete", "lib"])), Some(DangerKind::FunctionDelete));
+        assert_eq!(
+            classify_dangerous("CONFIG", &strings(&["RESETSTAT"])),
+            Some(DangerKind::ConfigResetStat)
+        );
+        assert_eq!(
+            classify_dangerous("CONFIG", &strings(&["REWRITE"])),
+            Some(DangerKind::ConfigRewrite)
+        );
+        assert_eq!(
+            classify_dangerous("SCRIPT", &strings(&["FLUSH"])),
+            Some(DangerKind::ScriptFlush)
+        );
+        assert_eq!(
+            classify_dangerous("function", &strings(&["delete", "lib"])),
+            Some(DangerKind::FunctionDelete)
+        );
         assert_eq!(classify_dangerous("FUNCTION", &strings(&["LIST"])), None);
-        assert_eq!(classify_dangerous("MEMORY", &strings(&["PURGE"])), Some(DangerKind::MemoryPurge));
-        assert_eq!(classify_dangerous("MEMORY", &strings(&["USAGE", "k"])), None);
-        assert_eq!(classify_dangerous("SWAPDB", &strings(&["0", "1"])), Some(DangerKind::SwapDb));
-        assert_eq!(classify_dangerous("CLUSTER", &strings(&["reset"])), Some(DangerKind::ClusterReset));
+        assert_eq!(
+            classify_dangerous("MEMORY", &strings(&["PURGE"])),
+            Some(DangerKind::MemoryPurge)
+        );
+        assert_eq!(
+            classify_dangerous("MEMORY", &strings(&["USAGE", "k"])),
+            None
+        );
+        assert_eq!(
+            classify_dangerous("SWAPDB", &strings(&["0", "1"])),
+            Some(DangerKind::SwapDb)
+        );
+        assert_eq!(
+            classify_dangerous("CLUSTER", &strings(&["reset"])),
+            Some(DangerKind::ClusterReset)
+        );
         assert_eq!(classify_dangerous("CLUSTER", &strings(&["NODES"])), None);
-        assert_eq!(classify_dangerous("DEBUG", &strings(&["SLEEP", "5"])), Some(DangerKind::Debug));
-        assert_eq!(classify_dangerous("DEBUG", &strings(&["OBJECT", "k"])), Some(DangerKind::Debug));
+        assert_eq!(
+            classify_dangerous("DEBUG", &strings(&["SLEEP", "5"])),
+            Some(DangerKind::Debug)
+        );
+        assert_eq!(
+            classify_dangerous("DEBUG", &strings(&["OBJECT", "k"])),
+            Some(DangerKind::Debug)
+        );
         assert_eq!(classify_dangerous("DEBUG", &strings(&["HELP"])), None);
-        assert_eq!(classify_dangerous("KEYS", &strings(&["*"])), Some(DangerKind::KeysGlob));
-        assert_eq!(classify_dangerous("KEYS", &strings(&[""])), Some(DangerKind::KeysGlob));
-        assert_eq!(classify_dangerous("KEYS", &strings(&["?"])), Some(DangerKind::KeysGlob));
+        assert_eq!(
+            classify_dangerous("KEYS", &strings(&["*"])),
+            Some(DangerKind::KeysGlob)
+        );
+        assert_eq!(
+            classify_dangerous("KEYS", &strings(&[""])),
+            Some(DangerKind::KeysGlob)
+        );
+        assert_eq!(
+            classify_dangerous("KEYS", &strings(&["?"])),
+            Some(DangerKind::KeysGlob)
+        );
         assert_eq!(classify_dangerous("KEYS", &strings(&["user:*"])), None);
         let many: Vec<String> = (0..50).map(|i| format!("k{i}")).collect();
-        assert_eq!(classify_dangerous("DEL", &many), Some(DangerKind::BatchDelete { count: 50 }));
-        assert_eq!(classify_dangerous("UNLINK", &many), Some(DangerKind::BatchDelete { count: 50 }));
+        assert_eq!(
+            classify_dangerous("DEL", &many),
+            Some(DangerKind::BatchDelete { count: 50 })
+        );
+        assert_eq!(
+            classify_dangerous("UNLINK", &many),
+            Some(DangerKind::BatchDelete { count: 50 })
+        );
         assert_eq!(classify_dangerous("DEL", &strings(&["k1", "k2"])), None);
     }
 
@@ -776,7 +1005,11 @@ mod tests {
         production.tag_color = Some("red".to_string());
         for s in [&locked, &production] {
             for name in ["EVAL", "evalsha", "FCALL"] {
-                assert_eq!(classify_guarded_script(s, name), Some(DangerKind::Script), "{name}");
+                assert_eq!(
+                    classify_guarded_script(s, name),
+                    Some(DangerKind::Script),
+                    "{name}"
+                );
             }
             for name in ["EVAL_RO", "EVALSHA_RO", "FCALL_RO", "SET"] {
                 assert_eq!(classify_guarded_script(s, name), None, "{name}");
@@ -786,33 +1019,80 @@ mod tests {
 
     #[test]
     fn read_only_allowlist_and_secrets() {
-        for line in ["GET k", "MGET a b", "TYPE k", "TTL k", "HGETALL h", "SCAN 0", "LRANGE l 0 -1",
-            "SMEMBERS s", "ZRANGE z 0 -1", "XRANGE st - +", "XINFO STREAM st", "OBJECT ENCODING k",
-            "MEMORY USAGE k", "INFO", "CONFIG GET maxmemory", "CLIENT LIST", "CLIENT ID", "ACL WHOAMI",
-            "ACL LOG", "PING", "ECHO hi", "LASTSAVE", "ROLE", "CLUSTER NODES", "JSON.GET doc $"] {
+        for line in [
+            "GET k",
+            "MGET a b",
+            "TYPE k",
+            "TTL k",
+            "HGETALL h",
+            "SCAN 0",
+            "LRANGE l 0 -1",
+            "SMEMBERS s",
+            "ZRANGE z 0 -1",
+            "XRANGE st - +",
+            "XINFO STREAM st",
+            "OBJECT ENCODING k",
+            "MEMORY USAGE k",
+            "INFO",
+            "CONFIG GET maxmemory",
+            "CLIENT LIST",
+            "CLIENT ID",
+            "ACL WHOAMI",
+            "ACL LOG",
+            "PING",
+            "ECHO hi",
+            "LASTSAVE",
+            "ROLE",
+            "CLUSTER NODES",
+            "JSON.GET doc $",
+        ] {
             let mut parts = line.split_whitespace();
             let name = parts.next().unwrap();
             let rest: Vec<&str> = parts.collect();
             assert!(is_read_only_command(name, &rest), "{line}");
         }
-        for line in ["SET k v", "DEL k", "FLUSHALL", "CONFIG SET maxmemory 0", "EVAL script 0",
-            "BITFIELD k SET u8 0 1", "GETDEL k", "ACL SETUSER bob on", "CLIENT KILL ID 4",
-            "SOMETHING.NEW k", "DEBUG SLEEP 1", "MEMORY PURGE", "CONFIG"] {
+        for line in [
+            "SET k v",
+            "DEL k",
+            "FLUSHALL",
+            "CONFIG SET maxmemory 0",
+            "EVAL script 0",
+            "BITFIELD k SET u8 0 1",
+            "GETDEL k",
+            "ACL SETUSER bob on",
+            "CLIENT KILL ID 4",
+            "SOMETHING.NEW k",
+            "DEBUG SLEEP 1",
+            "MEMORY PURGE",
+            "CONFIG",
+        ] {
             let mut parts = line.split_whitespace();
             let name = parts.next().unwrap();
             let rest: Vec<&str> = parts.collect();
             assert!(!is_read_only_command(name, &rest), "{line}");
         }
-        for line in ["CONFIG GET requirepass", "config get MASTERAUTH", "CONFIG GET *",
-            "CONFIG GET *pass*", "CONFIG GET maxmemory requirepass", "CONFIG GET primary*",
-            "ACL GETUSER default", "ACL LIST"] {
+        for line in [
+            "CONFIG GET requirepass",
+            "config get MASTERAUTH",
+            "CONFIG GET *",
+            "CONFIG GET *pass*",
+            "CONFIG GET maxmemory requirepass",
+            "CONFIG GET primary*",
+            "ACL GETUSER default",
+            "ACL LIST",
+        ] {
             let mut parts = line.split_whitespace();
             let name = parts.next().unwrap();
             let rest: Vec<&str> = parts.collect();
             assert!(reveals_secrets(name, &rest), "{line}");
         }
-        for line in ["CONFIG GET maxmemory", "CONFIG GET max*", "ACL WHOAMI", "GET requirepass",
-            "ACL LOG 10"] {
+        for line in [
+            "CONFIG GET maxmemory",
+            "CONFIG GET max*",
+            "ACL WHOAMI",
+            "GET requirepass",
+            "ACL LOG 10",
+        ] {
             let mut parts = line.split_whitespace();
             let name = parts.next().unwrap();
             let rest: Vec<&str> = parts.collect();
@@ -823,11 +1103,54 @@ mod tests {
     #[test]
     fn read_only_check_denies_writes_and_secret_reads() {
         let s = server("plain");
-        assert_eq!(check(&s, &args(&["GET", "k"]), None, true, false, false), Verdict::Allow);
-        assert_eq!(check(&s, &args(&["SET", "k", "v"]), Some("yes"), true, false, false), Verdict::Deny);
-        assert_eq!(check(&s, &args(&["CONFIG", "GET", "requirepass"]), None, true, false, false), Verdict::Deny);
-        assert_eq!(check(&s, &args(&["ACL", "GETUSER", "default"]), None, true, false, false), Verdict::Deny);
-        assert_eq!(check(&s, &args(&["CONFIG", "GET", "maxmemory"]), None, true, false, false), Verdict::Allow);
+        assert_eq!(
+            check(&s, &args(&["GET", "k"]), None, true, false, false),
+            Verdict::Allow
+        );
+        assert_eq!(
+            check(
+                &s,
+                &args(&["SET", "k", "v"]),
+                Some("yes"),
+                true,
+                false,
+                false
+            ),
+            Verdict::Deny
+        );
+        assert_eq!(
+            check(
+                &s,
+                &args(&["CONFIG", "GET", "requirepass"]),
+                None,
+                true,
+                false,
+                false
+            ),
+            Verdict::Deny
+        );
+        assert_eq!(
+            check(
+                &s,
+                &args(&["ACL", "GETUSER", "default"]),
+                None,
+                true,
+                false,
+                false
+            ),
+            Verdict::Deny
+        );
+        assert_eq!(
+            check(
+                &s,
+                &args(&["CONFIG", "GET", "maxmemory"]),
+                None,
+                true,
+                false,
+                false
+            ),
+            Verdict::Allow
+        );
     }
 
     #[test]
@@ -836,29 +1159,85 @@ mod tests {
         plain.write_locked = true;
         assert_eq!(
             check(&plain, &args(&["SET", "k", "v"]), None, false, false, false),
-            Verdict::Confirm { kind: DangerKind::WriteLocked, strictness: ConfirmStrictness::Click }
+            Verdict::Confirm {
+                kind: DangerKind::WriteLocked,
+                strictness: ConfirmStrictness::Click
+            }
         );
         assert_eq!(
-            check(&plain, &args(&["SET", "k", "v"]), Some("  ok "), false, false, false),
-            Verdict::Confirmed { kind: DangerKind::WriteLocked, strictness: ConfirmStrictness::Click }
+            check(
+                &plain,
+                &args(&["SET", "k", "v"]),
+                Some("  ok "),
+                false,
+                false,
+                false
+            ),
+            Verdict::Confirmed {
+                kind: DangerKind::WriteLocked,
+                strictness: ConfirmStrictness::Click
+            }
         );
-        assert_eq!(check(&plain, &args(&["GET", "k"]), None, false, false, false), Verdict::Allow);
-        assert_eq!(check(&plain, &args(&["SET", "k", "v"]), Some("x"), false, true, false), Verdict::Allow);
+        assert_eq!(
+            check(&plain, &args(&["GET", "k"]), None, false, false, false),
+            Verdict::Allow
+        );
+        assert_eq!(
+            check(
+                &plain,
+                &args(&["SET", "k", "v"]),
+                Some("x"),
+                false,
+                true,
+                false
+            ),
+            Verdict::Allow
+        );
 
         let mut prod = server("production");
         prod.write_locked = true;
         prod.tag_color = Some("red".to_string());
         assert_eq!(
-            check(&prod, &args(&["SET", "k", "v"]), Some("production"), false, false, false),
-            Verdict::Confirmed { kind: DangerKind::WriteLocked, strictness: ConfirmStrictness::TypeName }
+            check(
+                &prod,
+                &args(&["SET", "k", "v"]),
+                Some("production"),
+                false,
+                false,
+                false
+            ),
+            Verdict::Confirmed {
+                kind: DangerKind::WriteLocked,
+                strictness: ConfirmStrictness::TypeName
+            }
         );
         assert_eq!(
-            check(&prod, &args(&["SET", "k", "v"]), Some("wrong"), false, false, false),
-            Verdict::Confirm { kind: DangerKind::WriteLocked, strictness: ConfirmStrictness::TypeName }
+            check(
+                &prod,
+                &args(&["SET", "k", "v"]),
+                Some("wrong"),
+                false,
+                false,
+                false
+            ),
+            Verdict::Confirm {
+                kind: DangerKind::WriteLocked,
+                strictness: ConfirmStrictness::TypeName
+            }
         );
         assert_eq!(
-            check(&prod, &args(&["FLUSHALL"]), Some("production"), false, false, false),
-            Verdict::Confirmed { kind: DangerKind::FlushAll, strictness: ConfirmStrictness::TypeName }
+            check(
+                &prod,
+                &args(&["FLUSHALL"]),
+                Some("production"),
+                false,
+                false,
+                false
+            ),
+            Verdict::Confirmed {
+                kind: DangerKind::FlushAll,
+                strictness: ConfirmStrictness::TypeName
+            }
         );
     }
 
@@ -868,10 +1247,19 @@ mod tests {
         s.require_confirm_writes = Some(true);
         assert_eq!(
             check(&s, &args(&["SET", "k", "v"]), None, false, false, true),
-            Verdict::Confirm { kind: DangerKind::GenericWrite, strictness: ConfirmStrictness::Click }
+            Verdict::Confirm {
+                kind: DangerKind::GenericWrite,
+                strictness: ConfirmStrictness::Click
+            }
         );
-        assert_eq!(check(&s, &args(&["SET", "k", "v"]), None, false, false, false), Verdict::Allow);
-        assert_eq!(check(&s, &args(&["GET", "k"]), None, false, false, true), Verdict::Allow);
+        assert_eq!(
+            check(&s, &args(&["SET", "k", "v"]), None, false, false, false),
+            Verdict::Allow
+        );
+        assert_eq!(
+            check(&s, &args(&["GET", "k"]), None, false, false, true),
+            Verdict::Allow
+        );
     }
 
     #[test]

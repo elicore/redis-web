@@ -54,8 +54,7 @@ fn session_and_unlock_fixtures_round_trip() {
         serde_json::from_value(fixture("session_response.json")).unwrap();
     assert_eq!(reply.session, "tok-123");
 
-    let unlock: UnlockWireRequest =
-        serde_json::from_value(fixture("unlock_request.json")).unwrap();
+    let unlock: UnlockWireRequest = serde_json::from_value(fixture("unlock_request.json")).unwrap();
     assert_eq!(unlock.confirm, "production");
     let unlock_reply: UnlockWireResponse =
         serde_json::from_value(fixture("unlock_response.json")).unwrap();
@@ -121,5 +120,8 @@ fn request_payload_fixtures_deserialize() {
     }))
     .unwrap();
     assert_eq!(password.new_password, "new-password");
-    assert_eq!(serde_json::to_value(&password).unwrap()["new"], "new-password");
+    assert_eq!(
+        serde_json::to_value(&password).unwrap()["new"],
+        "new-password"
+    );
 }

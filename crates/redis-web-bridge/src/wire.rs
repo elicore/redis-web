@@ -454,7 +454,8 @@ mod tests {
 
     #[test]
     fn exec_request_ignores_unknown_fields_and_accepts_defaults() {
-        let req: ExecWireRequest = serde_json::from_str(r#"{"server":"s1","commands":["Kg=="],"extra":true}"#).unwrap();
+        let req: ExecWireRequest =
+            serde_json::from_str(r#"{"server":"s1","commands":["Kg=="],"extra":true}"#).unwrap();
         assert_eq!(req.server, "s1");
         assert_eq!(req.db, 0);
         assert!(req.pipeline.is_none());
@@ -476,8 +477,14 @@ mod tests {
 
     #[test]
     fn roles_round_trip_snake_case() {
-        assert_eq!(serde_json::to_string(&BridgeRole::Admin).unwrap(), "\"admin\"");
-        assert_eq!(serde_json::to_string(&BridgeRole::ReadOnly).unwrap(), "\"read_only\"");
+        assert_eq!(
+            serde_json::to_string(&BridgeRole::Admin).unwrap(),
+            "\"admin\""
+        );
+        assert_eq!(
+            serde_json::to_string(&BridgeRole::ReadOnly).unwrap(),
+            "\"read_only\""
+        );
         assert_eq!(BridgeRole::from_name("full"), Some(BridgeRole::Full));
     }
 

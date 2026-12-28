@@ -45,7 +45,8 @@ impl FakeConn {
         let text = |i: usize| String::from_utf8_lossy(&args[i]).to_string();
         match name.as_str() {
             "SET" => {
-                db.keys.insert(text(1), args.get(2).cloned().unwrap_or_default());
+                db.keys
+                    .insert(text(1), args.get(2).cloned().unwrap_or_default());
                 Value::Okay
             }
             "GET" => match db.keys.get(&text(1)) {
@@ -85,7 +86,7 @@ impl Connection for FakeConn {
             if atomic {
                 // Mirrors redis-rs raw pipeline replies: MULTI OK, QUEUEDs, EXEC array.
                 let mut raw = vec![Value::Okay];
-                raw.extend(std::iter::repeat(Value::SimpleString("QUEUED".to_string())).take(replies.len()));
+                raw.extend((0..replies.len()).map(|_| Value::SimpleString("QUEUED".to_string())));
                 raw.push(Value::Array(replies));
                 Ok(raw)
             } else {
@@ -137,10 +138,7 @@ impl Backend for FakeBackend {
         })
     }
 
-    fn masters<'a>(
-        &'a self,
-        _server_id: &'a str,
-    ) -> BoxFut<'a, Result<Vec<MasterNode>, String>> {
+    fn masters<'a>(&'a self, _server_id: &'a str) -> BoxFut<'a, Result<Vec<MasterNode>, String>> {
         Box::pin(async move {
             Ok(vec![MasterNode {
                 label: "127.0.0.1:6379".to_string(),
@@ -225,7 +223,11 @@ fn b64_cmd(parts: &[&str]) -> String {
 }
 
 async fn setup_admin(t: &TestApp) -> Vec<(String, String)> {
-    let token = t.state.auth.active_setup_token().expect("setup should be open");
+    let token = t
+        .state
+        .auth
+        .active_setup_token()
+        .expect("setup should be open");
     let (status, headers, _) = call(
         &t.app,
         Method::POST,
@@ -287,7 +289,14 @@ async fn end_to_end_bridge_flow() {
     assert!(server.get("password").is_none());
     assert!(!server.to_string().contains("s3cret"));
 
-    let (status, _, list) = call(&t.app, Method::GET, "/v1/servers", None, &[("cookie", &admin[0].1)]).await;
+    let (status, _, list) = call(
+        &t.app,
+        Method::GET,
+        "/v1/servers",
+        None,
+        &[("cookie", &admin[0].1)],
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list.as_array().unwrap().len(), 1);
 
@@ -593,9 +602,23 @@ async fn end_to_end_bridge_flow() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, _, _) = call(&t.app, Method::POST, "/v1/logout", None, &[("cookie", &admin[0].1)]).await;
+    let (status, _, _) = call(
+        &t.app,
+        Method::POST,
+        "/v1/logout",
+        None,
+        &[("cookie", &admin[0].1)],
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _, _) = call(&t.app, Method::GET, "/v1/account", None, &[("cookie", &admin[0].1)]).await;
+    let (status, _, _) = call(
+        &t.app,
+        Method::GET,
+        "/v1/account",
+        None,
+        &[("cookie", &admin[0].1)],
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // --- delete server -> 204, then list empty ---
@@ -608,7 +631,14 @@ async fn end_to_end_bridge_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _, list) = call(&t.app, Method::GET, "/v1/servers", None, &[("authorization", &basic)]).await;
+    let (status, _, list) = call(
+        &t.app,
+        Method::GET,
+        "/v1/servers",
+        None,
+        &[("authorization", &basic)],
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(list.as_array().unwrap().is_empty());
 }

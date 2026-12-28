@@ -93,15 +93,7 @@ fn cookie_header(headers: &HeaderMap) -> Option<Value> {
 }
 
 async fn bootstrap_admin(t: &TestApp) -> String {
-    let (status, _headers, body) = call(
-        &t.app,
-        Method::GET,
-        "/v1/setup",
-        None,
-        &[],
-        PEER,
-    )
-    .await;
+    let (status, _headers, body) = call(&t.app, Method::GET, "/v1/setup", None, &[], PEER).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["open"], true);
     let token = t.state.auth.active_setup_token().unwrap();
@@ -165,7 +157,12 @@ async fn setup_flow_is_single_use_and_admin_routes_are_gated() {
     let text = body.to_string();
     assert!(!text.contains("argon2"));
     assert!(!text.contains("password_hash"));
-    let set_cookie = headers.get("set-cookie").unwrap().to_str().unwrap().to_string();
+    let set_cookie = headers
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
     assert!(set_cookie.contains("HttpOnly"));
     assert!(set_cookie.contains("SameSite=Lax"));
     assert!(set_cookie.contains("Path=/"));
@@ -261,7 +258,12 @@ async fn login_logout_basic_and_bearer_token_flows() {
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["name"], "admin");
-    let set_cookie = headers.get("set-cookie").unwrap().to_str().unwrap().to_string();
+    let set_cookie = headers
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
     assert!(set_cookie.contains("Max-Age=2592000"));
     let login_cookie = cookie_pair(&headers).unwrap();
     let (status, _, body) = call(
@@ -620,15 +622,8 @@ async fn invites_register_reset_and_rules_validation() {
     let invite_id = invite["id"].as_str().unwrap().to_string();
 
     // List never exposes codes.
-    let (status, _, list) = call(
-        &t.app,
-        Method::GET,
-        "/v1/admin/invites",
-        None,
-        &admin,
-        PEER,
-    )
-    .await;
+    let (status, _, list) =
+        call(&t.app, Method::GET, "/v1/admin/invites", None, &admin, PEER).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert!(list[0].get("code").is_none());
@@ -835,15 +830,8 @@ async fn signup_approval_and_rejection_flows() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    let (status, _, list) = call(
-        &t.app,
-        Method::GET,
-        "/v1/admin/signups",
-        None,
-        &admin,
-        PEER,
-    )
-    .await;
+    let (status, _, list) =
+        call(&t.app, Method::GET, "/v1/admin/signups", None, &admin, PEER).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["name"], "bob");
@@ -907,15 +895,7 @@ async fn signup_approval_and_rejection_flows() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (_, _, list) = call(
-        &t.app,
-        Method::GET,
-        "/v1/admin/signups",
-        None,
-        &admin,
-        PEER,
-    )
-    .await;
+    let (_, _, list) = call(&t.app, Method::GET, "/v1/admin/signups", None, &admin, PEER).await;
     assert_eq!(list.as_array().unwrap().len(), 0);
 }
 
@@ -1006,15 +986,7 @@ async fn password_change_and_last_admin_protection() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     // Existing cookie was invalidated.
-    let (status, _, _) = call(
-        &t.app,
-        Method::GET,
-        "/v1/account",
-        None,
-        &admin,
-        PEER,
-    )
-    .await;
+    let (status, _, _) = call(&t.app, Method::GET, "/v1/account", None, &admin, PEER).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _, _) = call(
         &t.app,

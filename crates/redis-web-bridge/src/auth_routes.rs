@@ -9,7 +9,7 @@ use crate::error::ApiError;
 use crate::state::AppState;
 use crate::wire::{
     ApproveSignupWireRequest, BridgeAccount, BridgeAccountChange, BridgeInvite, BridgeInviteKind,
-    BridgeNewInvite, BridgeOwnAccount, BridgeOwned, BridgeOrphans, BridgeRole, BridgeSignup,
+    BridgeNewInvite, BridgeOrphans, BridgeOwnAccount, BridgeOwned, BridgeRole, BridgeSignup,
     CodeRequest, CreateInviteWireRequest, IssueTokenWireRequest, IssueTokenWireResponse,
     PasswordWireRequest, RegisterRequest, ResetDaysWireRequest, SetupRequest, SignupRequest,
 };
@@ -74,10 +74,7 @@ fn own_account_wire(
 }
 
 fn audit_origin(peer: IpAddr, headers: &HeaderMap, who: &AuthAccount) -> AuditOrigin {
-    AuditOrigin::new(
-        Some(peer),
-        Some(AuthService::auth_method(headers, who)),
-    )
+    AuditOrigin::new(Some(peer), Some(AuthService::auth_method(headers, who)))
 }
 
 /// Parses `IssueTokenWireRequest.expires`: unix seconds, or simple
@@ -105,7 +102,11 @@ pub fn parse_token_expiry(input: Option<&str>) -> Result<Option<u64>, ApiError> 
         "m" => 60,
         "h" => 60 * 60,
         "d" => 24 * 60 * 60,
-        _ => return Err(ApiError::BadRequest(format!("invalid token expiry '{raw}'"))),
+        _ => {
+            return Err(ApiError::BadRequest(format!(
+                "invalid token expiry '{raw}'"
+            )))
+        }
     };
     Ok(Some(now_secs() + count.saturating_mul(unit_secs)))
 }
@@ -169,7 +170,9 @@ pub async fn logout(
             json!({}),
         );
     }
-    Ok(no_content_with_cookie(Some(state.auth.clear_cookie_header())))
+    Ok(no_content_with_cookie(Some(
+        state.auth.clear_cookie_header(),
+    )))
 }
 
 // --- setup -------------------------------------------------------------------
@@ -227,10 +230,7 @@ pub async fn invitation(
     let invite = state.auth.peek_invite(&req.code)?;
     let mut value = serde_json::to_value(&invite)
         .map_err(|e| ApiError::Upstream(format!("cannot encode invitation: {e}")))?;
-    if matches!(
-        invite.kind,
-        BridgeInviteKind::Register { proxy: true, .. }
-    ) {
+    if matches!(invite.kind, BridgeInviteKind::Register { proxy: true, .. }) {
         if let Some(obj) = value.as_object_mut() {
             obj.insert("proxy_name".to_string(), Value::Null);
         }
@@ -323,12 +323,10 @@ pub async fn signup(
                 )));
             }
             let hash = AuthService::hash_password_async(req.password.clone()).await?;
-            let record = state.accounts.create_with_hash(
-                &req.name,
-                Some(hash),
-                BridgeRole::Full,
-                None,
-            )?;
+            let record =
+                state
+                    .accounts
+                    .create_with_hash(&req.name, Some(hash), BridgeRole::Full, None)?;
             state.audit.record(
                 &record.name,
                 &AuditOrigin::new(Some(peer), Some("cookie")),
@@ -397,8 +395,7 @@ pub async fn change_password(
         ));
     }
     validate_password(&req.new_password)?;
-    let new_hash =
-        AuthService::hash_password_async(req.new_password.clone()).await?;
+    let new_hash = AuthService::hash_password_async(req.new_password.clone()).await?;
     state
         .accounts
         .set_password_hash(&who.name, Some(new_hash))?;
@@ -423,10 +420,9 @@ pub async fn issue_own_token(
     let peer = peer_of(&peer_info);
     let who = state.auth.authorize(&headers, Some(peer)).await?;
     let expires_at = parse_token_expiry(req.expires.as_deref())?;
-    let (token, _record) =
-        state
-            .accounts
-            .issue_token(&who.name, &req.name, expires_at)?;
+    let (token, _record) = state
+        .accounts
+        .issue_token(&who.name, &req.name, expires_at)?;
     state.audit.record(
         &who.name,
         &audit_origin(peer, &headers, &who),
@@ -524,8 +520,7 @@ pub async fn delete_account(
     let admin = state.auth.authorize_admin(&headers, Some(peer)).await?;
     if !body.is_empty() {
         // Handover request is accepted (and currently ignored: no owned items).
-        let _: Option<crate::wire::HandoverWireRequest> =
-            serde_json::from_slice(&body).ok();
+        let _: Option<crate::wire::HandoverWireRequest> = serde_json::from_slice(&body).ok();
     }
     state.accounts.delete(&name)?;
     state.auth.invalidate_account_sessions(&name);

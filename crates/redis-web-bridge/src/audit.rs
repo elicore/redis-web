@@ -78,9 +78,7 @@ impl Audit {
             .create(true)
             .append(true)
             .open(path)
-            .and_then(|mut file| {
-                writeln!(file, "{}", line)
-            });
+            .and_then(|mut file| writeln!(file, "{}", line));
         if let Err(error) = result {
             tracing::warn!(path = %path.display(), %error, "audit write failed");
         }
@@ -123,7 +121,10 @@ mod tests {
             json!({}),
         );
         let content = std::fs::read_to_string(layout.audit_path()).unwrap();
-        let lines: Vec<Value> = content.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let lines: Vec<Value> = content
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["account"], "alice");
         assert_eq!(lines[0]["auth"], "basic");

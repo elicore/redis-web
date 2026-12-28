@@ -110,7 +110,8 @@ pub async fn exec(
     let who = state.auth.authorize(&headers, Some(peer.ip())).await?;
     let decoded = decode_commands(&req.commands)?;
     let server = resolve_server(&state, &who, &req.server)?;
-    let response = execute_on_server(&state, &who, &server, Some(peer.ip()), &req, &decoded).await?;
+    let response =
+        execute_on_server(&state, &who, &server, Some(peer.ip()), &req, &decoded).await?;
     Ok(Json(response))
 }
 
@@ -186,7 +187,9 @@ pub async fn execute_on_server(
                 "error": refusal.describe(),
             }),
         };
-        state.audit.record(&who.name, &origin, "command_refused", extra);
+        state
+            .audit
+            .record(&who.name, &origin, "command_refused", extra);
         return Err(refusal);
     }
 
@@ -239,7 +242,11 @@ fn frame_pipeline(
     }
     let expected_raw = spec.offset + spec.count;
     if values.len() == expected_raw {
-        let framed: Vec<Value> = values.into_iter().skip(spec.offset).take(spec.count).collect();
+        let framed: Vec<Value> = values
+            .into_iter()
+            .skip(spec.offset)
+            .take(spec.count)
+            .collect();
         if framed.len() != spec.count {
             return Err(ApiError::Upstream(format!(
                 "pipeline returned {} framed replies, expected {}",
@@ -406,10 +413,7 @@ async fn forward_values(
     };
     let values = match &req.pipeline {
         None => {
-            let value = conn
-                .exec(&decoded[0])
-                .await
-                .map_err(ApiError::Upstream)?;
+            let value = conn.exec(&decoded[0]).await.map_err(ApiError::Upstream)?;
             vec![value]
         }
         Some(spec) => {
@@ -423,7 +427,6 @@ async fn forward_values(
     let nodes = node_label.map(|label| vec![label]).unwrap_or_default();
     Ok((values, nodes))
 }
-
 
 #[cfg(test)]
 mod tests {

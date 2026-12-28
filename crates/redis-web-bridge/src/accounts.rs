@@ -4,7 +4,9 @@ use crate::error::ApiError;
 use crate::layout::{atomic_write, read_optional, ConfigDir};
 use crate::rules::ServerRule;
 use crate::wire::{BridgeAccount, BridgeRole, BridgeToken};
-use argon2::password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::{
+    rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
+};
 use argon2::Argon2;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -198,11 +200,18 @@ impl Accounts {
     }
 
     pub fn get(&self, name: &str) -> Option<AccountRecord> {
-        self.records.lock().unwrap_or_else(|p| p.into_inner()).get(name).cloned()
+        self.records
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(name)
+            .cloned()
     }
 
     pub fn exists(&self, name: &str) -> bool {
-        self.records.lock().unwrap_or_else(|p| p.into_inner()).contains_key(name)
+        self.records
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains_key(name)
     }
 
     pub fn count(&self) -> usize {
@@ -255,10 +264,7 @@ impl Accounts {
         servers: Option<Vec<String>>,
     ) -> Result<AccountRecord, ApiError> {
         let password_hash = match password {
-            Some(password) => Some(
-                hash_password(password)
-                    .map_err(|e| ApiError::Upstream(e))?,
-            ),
+            Some(password) => Some(hash_password(password).map_err(ApiError::Upstream)?),
             None => None,
         };
         self.create_with_hash(name, password_hash, role, servers)
@@ -277,7 +283,9 @@ impl Accounts {
         }
         let mut guard = self.records.lock().unwrap_or_else(|p| p.into_inner());
         if guard.contains_key(name) {
-            return Err(ApiError::Conflict(format!("account '{name}' already exists")));
+            return Err(ApiError::Conflict(format!(
+                "account '{name}' already exists"
+            )));
         }
         let record = AccountRecord {
             name: name.to_string(),
@@ -344,7 +352,11 @@ impl Accounts {
     }
 
     /// Sets a new Argon2id password hash for an account.
-    pub fn set_password_hash(&self, name: &str, hash: Option<String>) -> Result<AccountRecord, ApiError> {
+    pub fn set_password_hash(
+        &self,
+        name: &str,
+        hash: Option<String>,
+    ) -> Result<AccountRecord, ApiError> {
         self.update(name, |record| {
             record.password_hash = hash;
             Ok(())
@@ -514,7 +526,11 @@ mod tests {
         let record = accounts
             .create("alice", Some("password123"), BridgeRole::Admin, None)
             .unwrap();
-        assert!(record.password_hash.as_deref().unwrap().starts_with("$argon2id$"));
+        assert!(record
+            .password_hash
+            .as_deref()
+            .unwrap()
+            .starts_with("$argon2id$"));
         assert!(accounts.check_password("alice", "password123"));
         assert!(!accounts.check_password("alice", "nope"));
         assert!(!accounts.check_password("nobody", "password123"));

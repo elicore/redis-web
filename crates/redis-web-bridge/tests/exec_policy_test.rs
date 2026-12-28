@@ -18,7 +18,7 @@ use redis_web_bridge::policy::{
 use redis_web_bridge::policy_routes::{lock_writes_for, unlock_writes_for};
 use redis_web_bridge::servers::{ServerEntry, ServerRegistry};
 use redis_web_bridge::session_routes::{close_session_for, open_session_for};
-use redis_web_bridge::sessions::{Sessions, SessionRunError};
+use redis_web_bridge::sessions::{SessionRunError, Sessions};
 use redis_web_bridge::state::AppState;
 use redis_web_bridge::wire::{
     BridgeRole, ExecWireRequest, PipelineSpec, SessionWireRequest, UnlockWireRequest,
@@ -50,13 +50,16 @@ fn reply_for(args: &[Vec<u8>]) -> Value {
         "PING" => Value::BulkString(b"PONG".to_vec()),
         "SET" => Value::Okay,
         "GET" | "ECHO" => {
-            let value = args
-                .get(1)
-                .cloned()
-                .unwrap_or_default();
+            let value = args.get(1).cloned().unwrap_or_default();
             Value::BulkString(value)
         }
-        _ => Value::BulkString(args.iter().map(|a| String::from_utf8_lossy(a).into_owned()).collect::<Vec<_>>().join(" ").into_bytes()),
+        _ => Value::BulkString(
+            args.iter()
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .into_bytes(),
+        ),
     }
 }
 
@@ -90,7 +93,11 @@ impl Connection for FakeConnection {
         for cmd in cmds {
             record_command(&self.state, cmd);
         }
-        self.state.pipeline_calls.lock().unwrap().push((cmds.len(), atomic));
+        self.state
+            .pipeline_calls
+            .lock()
+            .unwrap()
+            .push((cmds.len(), atomic));
         let failure = self.state.fail_exec.lock().unwrap().clone();
         Box::pin(async move {
             if let Some(message) = failure {
@@ -101,7 +108,9 @@ impl Connection for FakeConnection {
                 for _ in cmds {
                     raw.push(Value::BulkString(b"QUEUED".to_vec()));
                 }
-                raw.push(Value::Array(cmds.iter().map(|cmd| reply_for(cmd)).collect()));
+                raw.push(Value::Array(
+                    cmds.iter().map(|cmd| reply_for(cmd)).collect(),
+                ));
                 Ok(raw)
             } else {
                 Ok(cmds.iter().map(|cmd| reply_for(cmd)).collect())
@@ -146,14 +155,22 @@ fn env(audit: bool) -> Env {
     let layout = ConfigDir::at(dir.path());
     layout.ensure().unwrap();
     let fake = Arc::new(FakeState::default());
-    let backend: Arc<dyn Backend> = Arc::new(FakeBackend { state: fake.clone() });
+    let backend: Arc<dyn Backend> = Arc::new(FakeBackend {
+        state: fake.clone(),
+    });
     let accounts = Arc::new(Accounts::open(&layout).unwrap());
     let audit_sink = Arc::new(Audit::open(&layout, audit));
     let state = AppState {
         dir: Arc::new(layout.clone()),
         accounts: accounts.clone(),
         auth: Arc::new(
-            AuthService::open(&layout, AuthOptions::default(), accounts, audit_sink.clone()).unwrap(),
+            AuthService::open(
+                &layout,
+                AuthOptions::default(),
+                accounts,
+                audit_sink.clone(),
+            )
+            .unwrap(),
         ),
         servers: Arc::new(ServerRegistry::open(&layout).unwrap()),
         backend,
@@ -211,14 +228,29 @@ fn decode_reply(reply: &str) -> Vec<u8> {
 
 #[test]
 fn policy_contract_helpers_are_exposed() {
-    for name in ["AUTH", "SELECT", "MULTI", "BLPOP", "SUBSCRIBE", "DEBUG", "PSYNC"] {
+    for name in [
+        "AUTH",
+        "SELECT",
+        "MULTI",
+        "BLPOP",
+        "SUBSCRIBE",
+        "DEBUG",
+        "PSYNC",
+    ] {
         assert!(holds_connection(&args(&[name])), "{name}");
     }
     assert!(holds_connection(&args(&["client", "setname", "x"])));
     assert!(!holds_connection(&args(&["CLIENT", "LIST"])));
-    assert!(holds_connection(&args(&["xread", "block", "0", "STREAMS", "s", "$"])));
-    assert!(!holds_connection(&args(&["XREAD", "STREAMS", "s", "BLOCK"])));
-    assert_eq!(classify_dangerous("FLUSHALL", &[]), Some(DangerKind::FlushAll));
+    assert!(holds_connection(&args(&[
+        "xread", "block", "0", "STREAMS", "s", "$"
+    ])));
+    assert!(!holds_connection(&args(&[
+        "XREAD", "STREAMS", "s", "BLOCK"
+    ])));
+    assert_eq!(
+        classify_dangerous("FLUSHALL", &[]),
+        Some(DangerKind::FlushAll)
+    );
     assert_eq!(
         classify_dangerous("KEYS", &["*".to_string()]),
         Some(DangerKind::KeysGlob)
@@ -228,7 +260,10 @@ fn policy_contract_helpers_are_exposed() {
     assert!(reveals_secrets("CONFIG", &["GET", "requirepass"]));
     assert!(!reveals_secrets("CONFIG", &["GET", "maxmemory"]));
     assert_eq!(
-        aim_at_nodes(&["a:1".into(), "b:2".into()], &["b:2".into(), "a:1".into(), "b:2".into()]),
+        aim_at_nodes(
+            &["a:1".into(), "b:2".into()],
+            &["b:2".into(), "a:1".into(), "b:2".into()]
+        ),
         vec![vec![1], vec![0, 2]]
     );
 }
@@ -253,7 +288,10 @@ async fn exec_success_encodes_replies_and_audits() {
     assert_eq!(response.replies.len(), 1);
     assert_eq!(decode_reply(&response.replies[0]), b"+OK\r\n");
     assert!(response.nodes.is_empty());
-    assert_eq!(*env.fake.commands.lock().unwrap(), vec!["SET k v".to_string()]);
+    assert_eq!(
+        *env.fake.commands.lock().unwrap(),
+        vec!["SET k v".to_string()]
+    );
 
     let audit = std::fs::read_to_string(env.state.dir.audit_path()).unwrap();
     let line: serde_json::Value = serde_json::from_str(audit.lines().next().unwrap()).unwrap();
@@ -272,7 +310,10 @@ async fn atomic_pipeline_and_framing_validation() {
 
     let req = ExecWireRequest {
         server: "s1".into(),
-        commands: vec![wire_command(&["SET", "k", "v"]), wire_command(&["GET", "k"])],
+        commands: vec![
+            wire_command(&["SET", "k", "v"]),
+            wire_command(&["GET", "k"]),
+        ],
         pipeline: Some(PipelineSpec {
             offset: 3,
             count: 1,
@@ -289,15 +330,15 @@ async fn atomic_pipeline_and_framing_validation() {
         decode_reply(&response.replies[0]),
         b"*2\r\n+OK\r\n$1\r\nk\r\n"
     );
-    assert_eq!(
-        *env.fake.pipeline_calls.lock().unwrap(),
-        vec![(2, true)]
-    );
+    assert_eq!(*env.fake.pipeline_calls.lock().unwrap(), vec![(2, true)]);
 
     env.fake.pipeline_calls.lock().unwrap().clear();
     let req = ExecWireRequest {
         server: "s1".into(),
-        commands: vec![wire_command(&["SET", "k", "v"]), wire_command(&["GET", "k"])],
+        commands: vec![
+            wire_command(&["SET", "k", "v"]),
+            wire_command(&["GET", "k"]),
+        ],
         pipeline: Some(PipelineSpec {
             offset: 0,
             count: 2,
@@ -312,10 +353,7 @@ async fn atomic_pipeline_and_framing_validation() {
     assert_eq!(response.replies.len(), 2);
     assert_eq!(decode_reply(&response.replies[0]), b"+OK\r\n");
     assert_eq!(decode_reply(&response.replies[1]), b"$1\r\nk\r\n");
-    assert_eq!(
-        *env.fake.pipeline_calls.lock().unwrap(),
-        vec![(2, false)]
-    );
+    assert_eq!(*env.fake.pipeline_calls.lock().unwrap(), vec![(2, false)]);
 
     // Wrong framing is refused before anything runs.
     env.fake.commands.lock().unwrap().clear();
@@ -379,10 +417,7 @@ fn decode_rejects_empty_bad_base64_incomplete_trailing_and_oversize() {
         ApiError::BadRequest("command 0: trailing bytes after command".into())
     );
 
-    let oversized = format!(
-        "*2\r\n$4\r\nECHO\r\n${}\r\n",
-        BRIDGE_MAX_REQUEST_BYTES + 1
-    );
+    let oversized = format!("*2\r\n$4\r\nECHO\r\n${}\r\n", BRIDGE_MAX_REQUEST_BYTES + 1);
     let error = decode_commands(&[B64.encode(oversized)]).unwrap_err();
     assert!(matches!(
         error,
@@ -445,7 +480,10 @@ async fn read_only_account_is_denied_writes_and_secret_reads() {
         let error = execute_on_server(&env.state, &ro, &s, None, &req, &decoded)
             .await
             .unwrap_err();
-        assert_eq!(error, ApiError::Forbidden("this account is read-only".into()));
+        assert_eq!(
+            error,
+            ApiError::Forbidden("this account is read-only".into())
+        );
     }
     assert!(env.fake.commands.lock().unwrap().is_empty());
 
@@ -483,7 +521,7 @@ async fn write_locked_confirm_strictness_and_unlock_window() {
             .unwrap_err(),
         ApiError::ConfirmationRequired {
             kind: "danger.write_locked".into(),
-            strictness: "click".into(),
+            strictness: "click",
         }
     );
     let mut confirmed = req.clone();
@@ -504,7 +542,7 @@ async fn write_locked_confirm_strictness_and_unlock_window() {
             .unwrap_err(),
         ApiError::ConfirmationRequired {
             kind: "danger.write_locked".into(),
-            strictness: "type_name".into(),
+            strictness: "type_name",
         }
     );
     let mut wrong = req.clone();
@@ -523,13 +561,12 @@ async fn write_locked_confirm_strictness_and_unlock_window() {
     let unlocks = &env.state.unlocks;
     let not_locked = server("s3", "plain");
     assert_eq!(
-        unlock_writes_for(unlocks, &alice, &not_locked, &UnlockWireRequest::default())
-            .unwrap_err(),
+        unlock_writes_for(unlocks, &alice, &not_locked, &UnlockWireRequest::default()).unwrap_err(),
         ApiError::BadRequest("this server's writes are not locked".into())
     );
     assert_eq!(
         unlock_writes_for(
-            &unlocks,
+            unlocks,
             &alice,
             &plain,
             &UnlockWireRequest {
@@ -539,11 +576,11 @@ async fn write_locked_confirm_strictness_and_unlock_window() {
         .unwrap_err(),
         ApiError::ConfirmationRequired {
             kind: "danger.write_locked".into(),
-            strictness: "click".into(),
+            strictness: "click",
         }
     );
     let unlocked = unlock_writes_for(
-        &unlocks,
+        unlocks,
         &alice,
         &plain,
         &UnlockWireRequest {
@@ -568,7 +605,7 @@ async fn write_locked_confirm_strictness_and_unlock_window() {
 
     assert_eq!(
         unlock_writes_for(
-            &unlocks,
+            unlocks,
             &alice,
             &prod,
             &UnlockWireRequest {
@@ -578,12 +615,12 @@ async fn write_locked_confirm_strictness_and_unlock_window() {
         .unwrap_err(),
         ApiError::ConfirmationRequired {
             kind: "danger.write_locked".into(),
-            strictness: "type_name".into(),
+            strictness: "type_name",
         }
     );
     assert_eq!(
         unlock_writes_for(
-            &unlocks,
+            unlocks,
             &alice,
             &prod,
             &UnlockWireRequest {
@@ -597,8 +634,15 @@ async fn write_locked_confirm_strictness_and_unlock_window() {
 
     let reader = who("reader", BridgeRole::ReadOnly, None);
     assert_eq!(
-        unlock_writes_for(unlocks, &reader, &plain, &UnlockWireRequest { confirm: "yes".into() })
-            .unwrap_err(),
+        unlock_writes_for(
+            unlocks,
+            &reader,
+            &plain,
+            &UnlockWireRequest {
+                confirm: "yes".into()
+            }
+        )
+        .unwrap_err(),
         ApiError::Forbidden("this account is read-only".into())
     );
 }
@@ -644,7 +688,10 @@ async fn node_and_fanout_ordering_and_nodes_list() {
     env.fake.commands.lock().unwrap().clear();
     let mut req = ExecWireRequest {
         server: "s1".into(),
-        commands: vec![wire_command(&["ECHO", "one"]), wire_command(&["ECHO", "two"])],
+        commands: vec![
+            wire_command(&["ECHO", "one"]),
+            wire_command(&["ECHO", "two"]),
+        ],
         fanout: Some("masters".into()),
         fanout_nodes: vec!["b:2".into(), "a:1".into()],
         ..Default::default()
@@ -666,7 +713,10 @@ async fn node_and_fanout_ordering_and_nodes_list() {
     assert_eq!(response.nodes, vec!["b:2".to_string()]);
     assert_eq!(response.replies.len(), 1);
     assert_eq!(decode_reply(&response.replies[0]), b"$3\r\ntwo\r\n");
-    assert_eq!(*env.fake.commands.lock().unwrap(), vec!["ECHO two".to_string()]);
+    assert_eq!(
+        *env.fake.commands.lock().unwrap(),
+        vec!["ECHO two".to_string()]
+    );
 
     // All unknown labels -> nothing to fan out to.
     req.fanout_nodes = vec!["missing:1".into(), "gone:2".into()];
@@ -745,14 +795,17 @@ async fn session_flow_and_connection_state_guard() {
     let error = execute_on_server(&env.state, &alice, &s, None, &req, &decoded)
         .await
         .unwrap_err();
-    assert!(
-        matches!(error, ApiError::BadRequest(m)
-            if m == "SELECT changes or holds the connection it runs on, which other callers share; open a session for it")
-    );
+    assert!(matches!(error, ApiError::BadRequest(m)
+            if m == "SELECT changes or holds the connection it runs on, which other callers share; open a session for it"));
 
     // A session pins a dedicated connection and allows it.
     let conn = env.state.backend.connect("s1", 0).await.unwrap();
-    let token = env.state.sessions.open("alice", "s1", 0, conn).await.unwrap();
+    let token = env
+        .state
+        .sessions
+        .open("alice", "s1", 0, conn)
+        .await
+        .unwrap();
     let mut req = request("s1", &[&["SELECT", "1"]]);
     req.session = Some(token.clone());
     let decoded = decode_commands(&req.commands).unwrap();
@@ -763,7 +816,10 @@ async fn session_flow_and_connection_state_guard() {
     // Session pipeline (atomic) through the pinned connection.
     let req = ExecWireRequest {
         server: "s1".into(),
-        commands: vec![wire_command(&["SET", "k", "v"]), wire_command(&["GET", "k"])],
+        commands: vec![
+            wire_command(&["SET", "k", "v"]),
+            wire_command(&["GET", "k"]),
+        ],
         pipeline: Some(PipelineSpec {
             offset: 3,
             count: 1,
@@ -872,5 +928,10 @@ async fn upstream_errors_and_unknown_server() {
             .unwrap_err(),
         ApiError::UnknownServer("no server 's1'".into())
     );
-    let _ = (Sessions::new(), SessionRunError::Unknown, Verdict::Allow, ConfirmStrictness::Click);
+    let _ = (
+        Sessions::new(),
+        SessionRunError::Unknown,
+        Verdict::Allow,
+        ConfirmStrictness::Click,
+    );
 }

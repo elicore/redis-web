@@ -102,17 +102,14 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(), 
     }
     #[cfg(not(unix))]
     let _ = mode;
-    fs::rename(&tmp, path)
-        .map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
+    fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
     Ok(())
 }
 
 fn temp_path(path: &Path) -> PathBuf {
     let extension = format!(
         "{}.tmp-{}",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("state"),
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("state"),
         uuid::Uuid::new_v4()
     );
     path.with_file_name(extension)
@@ -136,7 +133,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let layout = ConfigDir::at(dir.path());
         assert!(layout.servers_path().starts_with(dir.path()));
-        assert_eq!(layout.servers_path().file_name().unwrap(), "redis-servers.toml");
+        assert_eq!(
+            layout.servers_path().file_name().unwrap(),
+            "redis-servers.toml"
+        );
         assert_eq!(layout.master_key_path().file_name().unwrap(), "master.key");
     }
 
@@ -167,7 +167,9 @@ mod tests {
     #[test]
     fn read_optional_missing_is_none() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(read_optional(&dir.path().join("missing")).unwrap().is_none());
+        assert!(read_optional(&dir.path().join("missing"))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

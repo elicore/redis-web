@@ -31,13 +31,21 @@ pub trait Backend: Send + Sync {
     /// Returns a dedicated connection for `(server_id, db)`, pinned to one
     /// caller (sessions). Connection-state commands such as `SELECT`/`MULTI`
     /// are safe here.
-    fn connect<'a>(&'a self, server_id: &'a str, db: usize) -> BoxFut<'a, Result<Box<dyn Connection>, String>>;
+    fn connect<'a>(
+        &'a self,
+        server_id: &'a str,
+        db: usize,
+    ) -> BoxFut<'a, Result<Box<dyn Connection>, String>>;
 
     /// Returns a shared/pooled connection for `(server_id, db)`, used by
     /// callers that do not hold a session. Implementations may reuse a
     /// multiplexed connection; connection-state commands are refused by
     /// policy before they reach this.
-    fn connect_shared<'a>(&'a self, server_id: &'a str, db: usize) -> BoxFut<'a, Result<Box<dyn Connection>, String>> {
+    fn connect_shared<'a>(
+        &'a self,
+        server_id: &'a str,
+        db: usize,
+    ) -> BoxFut<'a, Result<Box<dyn Connection>, String>> {
         self.connect(server_id, db)
     }
 

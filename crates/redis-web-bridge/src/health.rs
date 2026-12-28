@@ -14,7 +14,9 @@ const READY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Optional readiness probe for an external store (SQL backends, M4).
 pub trait StoreProbe: Send + Sync {
-    fn versions(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>>;
+    fn versions(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>>;
 }
 
 pub async fn health() -> impl IntoResponse {

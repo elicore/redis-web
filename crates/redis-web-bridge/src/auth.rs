@@ -230,7 +230,10 @@ impl AuthService {
         if !self.setup_is_open() {
             return false;
         }
-        let guard = self.setup_token_hash.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = self
+            .setup_token_hash
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         guard
             .as_deref()
             .is_some_and(|expected| expected == hash_token(token))
@@ -238,8 +241,14 @@ impl AuthService {
 
     pub fn consume_setup_token(&self) {
         let _ = std::fs::remove_file(self.dir.setup_path());
-        *self.setup_token_hash.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        *self.setup_token_raw.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self
+            .setup_token_hash
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        *self
+            .setup_token_raw
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     // --- cookie sessions -------------------------------------------------
@@ -300,7 +309,11 @@ impl AuthService {
         } else {
             SESSION_IDLE_SECS
         };
-        let secure = if self.options.insecure_cookie { "" } else { "; Secure" };
+        let secure = if self.options.insecure_cookie {
+            ""
+        } else {
+            "; Secure"
+        };
         format!(
             "{COOKIE_NAME}={token}; Path={}; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}",
             self.cookie_path()
@@ -309,7 +322,11 @@ impl AuthService {
 
     /// `Set-Cookie` value that clears the login cookie.
     pub fn clear_cookie_header(&self) -> String {
-        let secure = if self.options.insecure_cookie { "" } else { "; Secure" };
+        let secure = if self.options.insecure_cookie {
+            ""
+        } else {
+            "; Secure"
+        };
         format!(
             "{COOKIE_NAME}=; Path={}; HttpOnly; SameSite=Lax; Max-Age=0{secure}",
             self.cookie_path()
@@ -336,9 +353,7 @@ impl AuthService {
         let hash = hash_token(token);
         let now = now_secs();
         let mut logins = self.logins.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(index) = logins.iter().position(|s| s.token_hash == hash) else {
-            return None;
-        };
+        let index = logins.iter().position(|s| s.token_hash == hash)?;
         let idle = if logins[index].remember {
             SESSION_REMEMBER_SECS
         } else {
@@ -404,7 +419,11 @@ impl AuthService {
     }
 
     /// Checks whether `name`/`password` is a valid, active login.
-    pub fn verify_credentials(&self, name: &str, password: &str) -> Result<AccountRecord, ApiError> {
+    pub fn verify_credentials(
+        &self,
+        name: &str,
+        password: &str,
+    ) -> Result<AccountRecord, ApiError> {
         let Some(record) = self.accounts.get(name) else {
             return Err(ApiError::Unauthorized);
         };
@@ -494,10 +513,11 @@ impl AuthService {
         let decoded = B64.decode(encoded).map_err(|_| ApiError::Unauthorized)?;
         let decoded = String::from_utf8(decoded).map_err(|_| ApiError::Unauthorized)?;
         let (name, password) = decoded.split_once(':').ok_or(ApiError::Unauthorized)?;
-        self.verify_credentials(name, password).map_err(|e| match e {
-            ApiError::Forbidden(_) => e,
-            _ => ApiError::Unauthorized,
-        })
+        self.verify_credentials(name, password)
+            .map_err(|e| match e {
+                ApiError::Forbidden(_) => e,
+                _ => ApiError::Unauthorized,
+            })
     }
 
     fn parse_basic_name(headers: &HeaderMap) -> Option<String> {
@@ -551,9 +571,7 @@ impl AuthService {
                             "no_account",
                             json!({}),
                         );
-                        return Err(ApiError::Forbidden(format!(
-                            "no account named '{value}'"
-                        )));
+                        return Err(ApiError::Forbidden(format!("no account named '{value}'")));
                     };
                     if record.disabled {
                         self.audit_refused(value, peer, "proxy", "account is disabled");
@@ -625,14 +643,24 @@ impl AuthService {
                     ))
                 }
                 None => {
-                    self.audit.record("", &AuditOrigin::new(peer, Some("token")), "refused", json!({"error": "unauthorized"}));
+                    self.audit.record(
+                        "",
+                        &AuditOrigin::new(peer, Some("token")),
+                        "refused",
+                        json!({"error": "unauthorized"}),
+                    );
                     Err(ApiError::Unauthorized)
                 }
             };
         }
 
         // Nothing accepted.
-        self.audit.record("", &AuditOrigin::new(peer, None), "refused", json!({"error": "unauthorized"}));
+        self.audit.record(
+            "",
+            &AuditOrigin::new(peer, None),
+            "refused",
+            json!({"error": "unauthorized"}),
+        );
         Err(ApiError::Unauthorized)
     }
 
@@ -707,10 +735,12 @@ impl AuthService {
         days: u64,
         created_by: &str,
     ) -> Result<BridgeNewInvite, ApiError> {
-        if let BridgeInviteKind::Register { servers, .. } = &kind {
-            if let Some(rules) = servers {
-                validate_rules(rules)?;
-            }
+        if let BridgeInviteKind::Register {
+            servers: Some(rules),
+            ..
+        } = &kind
+        {
+            validate_rules(rules)?;
         }
         let code = random_token();
         let now = now_secs();
@@ -740,10 +770,7 @@ impl AuthService {
         if invites.len() != before {
             let _ = self.persist_invites(&invites);
         }
-        let mut list: Vec<_> = invites
-            .iter()
-            .map(|stored| stored.invite.clone())
-            .collect();
+        let mut list: Vec<_> = invites.iter().map(|stored| stored.invite.clone()).collect();
         list.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
         list
     }
@@ -854,14 +881,18 @@ mod tests {
         let layout = ConfigDir::at(dir.path());
         let accounts = Arc::new(Accounts::open(&layout).unwrap());
         let audit = Arc::new(Audit::open(&layout, false));
-        let auth = AuthService::open(&layout, AuthOptions::default(), accounts.clone(), audit).unwrap();
+        let auth =
+            AuthService::open(&layout, AuthOptions::default(), accounts.clone(), audit).unwrap();
         (accounts, auth)
     }
 
     #[test]
     fn signup_policy_parses() {
         assert_eq!(SignupPolicy::from_setting(None).unwrap(), SignupPolicy::Off);
-        assert_eq!(SignupPolicy::from_setting(Some("open")).unwrap(), SignupPolicy::Open);
+        assert_eq!(
+            SignupPolicy::from_setting(Some("open")).unwrap(),
+            SignupPolicy::Open
+        );
         assert_eq!(
             SignupPolicy::from_setting(Some("approval")).unwrap(),
             SignupPolicy::Approval
@@ -916,7 +947,8 @@ mod tests {
         let layout = ConfigDir::at(dir.path());
         let accounts = Arc::new(Accounts::open(&layout).unwrap());
         let audit = Arc::new(Audit::open(&layout, false));
-        let auth = AuthService::open(&layout, AuthOptions::default(), accounts.clone(), audit).unwrap();
+        let auth =
+            AuthService::open(&layout, AuthOptions::default(), accounts.clone(), audit).unwrap();
         let token = auth.active_setup_token().unwrap();
         assert!(auth.validate_setup_token(&token));
         assert!(!auth.validate_setup_token("wrong"));
@@ -979,15 +1011,15 @@ mod tests {
         // Login cookie.
         let token = auth.create_login("alice", false).unwrap();
         let mut cookie = HeaderMap::new();
-        cookie.insert(header::COOKIE, format!("{COOKIE_NAME}={token}").parse().unwrap());
+        cookie.insert(
+            header::COOKIE,
+            format!("{COOKIE_NAME}={token}").parse().unwrap(),
+        );
         let who = auth.authorize(&cookie, Some(untrusted)).await.unwrap();
         assert_eq!(who.name, "alice");
 
         // Bearer token.
-        let (plaintext, _) = auth
-            .accounts()
-            .issue_token("alice", "ci", None)
-            .unwrap();
+        let (plaintext, _) = auth.accounts().issue_token("alice", "ci", None).unwrap();
         let mut bearer = HeaderMap::new();
         bearer.insert(
             header::AUTHORIZATION,
@@ -1006,10 +1038,16 @@ mod tests {
             .unwrap();
         let peer: IpAddr = "127.0.0.1".parse().unwrap();
         for _ in 0..5 {
-            let err = auth.attempt_login("alice", "wrong", Some(peer)).await.unwrap_err();
+            let err = auth
+                .attempt_login("alice", "wrong", Some(peer))
+                .await
+                .unwrap_err();
             assert_eq!(err, ApiError::Unauthorized);
         }
-        let err = auth.attempt_login("alice", "password123", Some(peer)).await.unwrap_err();
+        let err = auth
+            .attempt_login("alice", "password123", Some(peer))
+            .await
+            .unwrap_err();
         assert_eq!(err, ApiError::TooManyAttempts);
         // A different peer is unaffected.
         let other: IpAddr = "127.0.0.2".parse().unwrap();
@@ -1026,12 +1064,26 @@ mod tests {
         accounts
             .create("alice", Some("password123"), BridgeRole::Full, None)
             .unwrap();
-        accounts.update("alice", |r| { r.disabled = true; Ok(()) }).unwrap();
+        accounts
+            .update("alice", |r| {
+                r.disabled = true;
+                Ok(())
+            })
+            .unwrap();
         let err = auth.verify_credentials("alice", "password123").unwrap_err();
         assert!(matches!(err, ApiError::Forbidden(_)));
-        let err = auth.attempt_login("alice", "password123", None).await.unwrap_err();
+        let err = auth
+            .attempt_login("alice", "password123", None)
+            .await
+            .unwrap_err();
         assert!(matches!(err, ApiError::Forbidden(_)));
-        accounts.update("alice", |r| { r.disabled = false; r.locked = true; Ok(()) }).unwrap();
+        accounts
+            .update("alice", |r| {
+                r.disabled = false;
+                r.locked = true;
+                Ok(())
+            })
+            .unwrap();
         let err = auth.verify_credentials("alice", "password123").unwrap_err();
         assert!(matches!(err, ApiError::Forbidden(_)));
     }
@@ -1051,6 +1103,9 @@ mod tests {
             header::AUTHORIZATION,
             format!("Bearer {expired}").parse().unwrap(),
         );
-        assert_eq!(auth.authorize(&bearer, None).await.unwrap_err(), ApiError::Unauthorized);
+        assert_eq!(
+            auth.authorize(&bearer, None).await.unwrap_err(),
+            ApiError::Unauthorized
+        );
     }
 }

@@ -137,3 +137,7 @@ vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vite/
 /.cursor/hooks/
+
+# Local agent scratch / worktrees
+.worktrees/
+.ua/

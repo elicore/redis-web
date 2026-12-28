@@ -1,0 +1,7 @@
+{
+  "server": "s1",
+  "db": 2,
+  "commands": ["KjNcclxuJDNcclxuU0VUXHJcbiQxXHJcbmtyXHJcbiQxXHJcbnZcclxu"],
+  "desc": ["SET k v"],
+  "pipeline": { "offset": 0, "count": 1, "atomic": false }
+}

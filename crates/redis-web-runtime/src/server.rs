@@ -136,6 +136,7 @@ pub fn build_router(config: &Config) -> Result<Router, ServerBuildError> {
 }
 
 pub fn build_runtime(config: &Config) -> Result<RuntimeComponents, ServerBuildError> {
+    acl::Acl::try_new(config.acl.clone()).map_err(|error| ServerBuildError::Acl(error.0))?;
     info!("Initializing Redis command pool");
     let redis_pool = redis::create_pool(config).map_err(ServerBuildError::RedisPool)?;
     let redis_pools = DatabasePoolRegistry::new(config.clone(), redis_pool);
@@ -191,6 +192,7 @@ pub async fn serve(config: &Config, app: Router) -> Result<(), std::io::Error> {
 
 #[derive(Debug)]
 pub enum ServerBuildError {
+    Acl(String),
     RedisPool(redis::RedisCreatePoolError),
     PubSub(::redis::RedisError),
     Compat(::redis::RedisError),
@@ -199,6 +201,7 @@ pub enum ServerBuildError {
 impl std::fmt::Display for ServerBuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            ServerBuildError::Acl(error) => write!(f, "invalid ACL configuration: {error}"),
             ServerBuildError::RedisPool(error) => write!(f, "failed to create Redis pool: {error}"),
             ServerBuildError::PubSub(error) => {
                 write!(f, "failed to create Redis pub/sub client: {error}")

@@ -1,0 +1,6 @@
+{
+  "error": "confirmation_required",
+  "message": "this command needs an explicit confirmation",
+  "kind": "danger.flushall",
+  "strictness": "type_name"
+}

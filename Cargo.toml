@@ -12,5 +12,6 @@ members = [
     "crates/redis-web-hiredis-compat",
     "crates/redis-web",
     "crates/redis-web-bench",
+    "crates/redis-web-bridge",
 ]
 resolver = "2"

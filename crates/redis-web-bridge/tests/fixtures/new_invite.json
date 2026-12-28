@@ -1,0 +1,11 @@
+{
+  "id": "inv-1",
+  "kind": "register",
+  "role": "full",
+  "servers": ["staging"],
+  "proxy": false,
+  "expires_at": 1700604800,
+  "created_by": "alice",
+  "created_at": 1700000000,
+  "code": "inv-code"
+}

@@ -1,0 +1,10 @@
+{
+  "name": "alice",
+  "role": "admin",
+  "disabled": false,
+  "locked": false,
+  "has_password": true,
+  "servers": ["prod-*:ro"],
+  "tokens": [{ "name": "ci", "expires_at": null, "created_at": 1700000000 }],
+  "created_at": 1700000000
+}
